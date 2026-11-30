@@ -104,3 +104,9 @@ See [tests/README.md](tests/README.md) for native mouse/keyboard regression chec
 - 可以一次勾选多列（打开时默认勾选选中的列；**Tick All Matched** 勾选所有识别出来的列），一步填完。同一行的所有列属于同一个随机的人：卡主姓名和名字一致，城市、州、ZIP、电话区号互相对应。可勾选加拿大地址。
 - 新增模板：`%street%` `%apt%` `%state%` `%statename%` `%zip%` `%countrycode%` `%phone10%` `%cardtype%` `%cardnumber%` `%cardmonth%` `%cardyear%` `%cardyear4%` `%cvv%`；`%city%`、`%country%` 现在和地址其余部分对应。卡号是公开的测试卡号。
 - **重复粘贴**：复制一行，选中多行再粘贴，这一行会重复填进每个选中的行（宽度按复制的行向右展开）；复制多行时也会按顺序循环填满选区。一次撤销即可还原。
+
+## Windows updates (1.5.3)
+
+Windows now supports **File > Check for Updates > Download and Install > Install and Relaunch**, along with automatic update checks. Save all edited documents and close other TableEdit processes first. The portable app folder and its parent must be writable. Updates verify SHA-256 and the package version, preserve files beside the app, and retain a sibling `*.previous-*` folder for recovery.
+
+Windows 1.5.2 and earlier need one manual ZIP download to install 1.5.3. Future updates can then install through the app.

@@ -43,8 +43,25 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  release:
+  windows-update-check:
     needs: check
+    if: needs.check.outputs.skip != 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.426'
+      - run: dotnet run --project tests/UpdaterChecks/UpdaterChecks.csproj -c Release
+      - run: dotnet publish src/TableEdit.csproj -c Release -r win-x64 --self-contained true -o dist/windows-test
+      - name: Test Windows installation and relaunch
+        shell: powershell
+        run: ./packaging/test_windows_update.ps1
+
+  release:
+    needs: [check, windows-update-check]
     if: needs.check.outputs.skip != 'true'
     runs-on: macos-15
     timeout-minutes: 45

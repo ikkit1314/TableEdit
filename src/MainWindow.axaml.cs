@@ -669,8 +669,14 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Names of open documents with unsaved edits, so an update never discards work.</summary>
-    internal static List<string> UnsavedDocumentNames() => OpenWindows.Where(w => w._dirty)
-        .Select(w => w._path != null ? Path.GetFileName(w._path) : "Untitled").ToList();
+    internal static List<string> UnsavedDocumentNames()
+    {
+        var unsaved = new List<string>();
+        foreach (var window in OpenWindows)
+            if (!window.Table.CommitEdit() || window._dirty)
+                unsaved.Add(window._path != null ? Path.GetFileName(window._path) : "Untitled");
+        return unsaved;
+    }
 
     /// <summary>Closes every window without prompting; only called once nothing is unsaved.</summary>
     internal static void CloseAllForUpdate()

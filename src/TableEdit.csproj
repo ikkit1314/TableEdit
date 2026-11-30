@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>TableEdit</AssemblyName>
     <RootNamespace>TableEdit</RootNamespace>
-    <Version>1.5.2</Version>
+    <Version>1.5.3</Version>
     <ApplicationIcon>Assets/TableEdit.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
@@ -17,6 +17,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="WindowsInstall.ps1" />
     <AvaloniaResource Include="Assets/TableEdit.ico" />
     <PackageReference Include="Avalonia" Version="11.2.3" />
     <PackageReference Include="Avalonia.Desktop" Version="11.2.3" />

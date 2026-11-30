@@ -127,16 +127,16 @@ public sealed class UpdateWindow : Window
 
         _headline.Text = $"TableEdit {latest} is available";
         var bundle = Updater.InstalledBundle(out var reason);
-        _detail.Text = $"You have {current}." + (bundle == null && release.DmgUrl != null ? " " + reason : "");
+        _detail.Text = $"You have {current}." + (bundle == null && release.PackageUrl != null ? " " + reason : "");
         _notes.Text = string.IsNullOrWhiteSpace(release.Notes) ? "(No release notes.)" : release.Notes.Trim();
         _notesBox.IsVisible = true;
 
         AddButton("Skip This Version", () => { Updater.Skip(release.Version); Close(); });
         AddButton("Later", () => Close(), isCancel: true);
-        if (release.DmgUrl == null)
+        if (release.PackageUrl == null)
             AddButton("Open Release Page", () => { Updater.OpenInBrowser(release.PageUrl); Close(); }, isDefault: true);
         else if (bundle == null)
-            AddButton("Download", () => { Updater.OpenInBrowser(release.DmgUrl); Close(); }, isDefault: true);
+            AddButton("Download", () => { Updater.OpenInBrowser(release.PackageUrl); Close(); }, isDefault: true);
         else
             AddButton("Download and Install", () => _ = InstallAsync(release, bundle), isDefault: true);
     }

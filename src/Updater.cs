@@ -8,12 +8,12 @@ using System.Text.Json.Nodes;
 
 namespace TableEdit;
 
-/// <param name="DmgUrl">Download for this Mac's chip, or null when the release has none (or this is not a Mac).</param>
+/// <param name="PackageUrl">Platform-specific update package, or null when none is available.</param>
 public sealed record ReleaseInfo(Version Version, string Tag, string Notes, string PageUrl,
-    string? DmgName, string? DmgUrl, long DmgSize, string? ChecksumsUrl);
+    string? PackageName, string? PackageUrl, long PackageSize, string? ChecksumsUrl);
 
 /// <summary>
-/// Checks GitHub Releases for a newer TableEdit and, on macOS, downloads the matching DMG, verifies it against the
+/// Checks GitHub Releases for a newer TableEdit downloads the matching platform package, verifies it against the
 /// release's SHA256SUMS.txt, copies the new app next to the installed one and swaps it in after TableEdit quits.
 /// </summary>
 public static class Updater
@@ -70,7 +70,8 @@ public static class Updater
             var name = (string?)asset?["name"] ?? "";
             var url = (string?)asset?["browser_download_url"];
             if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)) sumsUrl = url;
-            else if (OperatingSystem.IsMacOS() && name.EndsWith($"-macos-{MacArchitecture}.dmg", StringComparison.OrdinalIgnoreCase))
+            else if ((OperatingSystem.IsMacOS() && name.EndsWith($"-macos-{MacArchitecture}.dmg", StringComparison.OrdinalIgnoreCase))
+                || (OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && name.EndsWith("-windows-x64.zip", StringComparison.OrdinalIgnoreCase)))
             {
                 dmgName = name;
                 dmgUrl = url;
@@ -85,6 +86,7 @@ public static class Updater
     public static string? InstalledBundle(out string reason)
     {
         reason = "";
+        if (OperatingSystem.IsWindows()) return WindowsUpdate.InstalledDirectory(out reason);
         if (!OperatingSystem.IsMacOS())
         {
             reason = "Automatic install is only available in the macOS app.";
@@ -118,11 +120,11 @@ public static class Updater
         return bundle.FullName;
     }
 
-    /// <summary>Downloads the release's DMG for this Mac and checks it against SHA256SUMS.txt.</summary>
+    /// <summary>Downloads the release's platform package and checks it against SHA256SUMS.txt.</summary>
     public static async Task<string> DownloadAsync(ReleaseInfo release, IProgress<double> progress, CancellationToken cancel)
     {
-        if (release.DmgUrl == null || release.DmgName == null)
-            throw new InvalidOperationException($"Release {release.Tag} has no disk image for this Mac ({MacArchitecture}).");
+        if (release.PackageUrl == null || release.PackageName == null)
+            throw new InvalidOperationException($"Release {release.Tag} has no update package for this platform.");
 
         string? expected = null;
         if (release.ChecksumsUrl != null)
@@ -131,19 +133,23 @@ public static class Updater
             foreach (var line in sums.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 var parts = line.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                if (parts.Length == 2 && parts[1].TrimStart('*') == release.DmgName) expected = parts[0].ToLowerInvariant();
+                if (parts.Length == 2 && parts[1].TrimStart('*') == release.PackageName) expected = parts[0].ToLowerInvariant();
             }
         }
 
-        var folder = Path.Combine(Path.GetTempPath(), "TableEdit-update");
+        if (expected == null || expected.Length != 64 || !expected.All(Uri.IsHexDigit))
+            throw new InvalidOperationException("The release has no valid SHA-256 checksum for this package.");
+        if (Path.GetFileName(release.PackageName) != release.PackageName)
+            throw new InvalidOperationException("Invalid update package name.");
+        var folder = Path.Combine(Path.GetTempPath(), "TableEdit-update", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        var target = Path.Combine(folder, release.DmgName);
+        var target = Path.Combine(folder, release.PackageName);
         var partial = target + ".download";
 
-        using (var response = await Http.GetAsync(release.DmgUrl, HttpCompletionOption.ResponseHeadersRead, cancel))
+        using (var response = await Http.GetAsync(release.PackageUrl, HttpCompletionOption.ResponseHeadersRead, cancel))
         {
             response.EnsureSuccessStatusCode();
-            long total = response.Content.Headers.ContentLength ?? release.DmgSize;
+            long total = response.Content.Headers.ContentLength ?? release.PackageSize;
             await using var input = await response.Content.ReadAsStreamAsync(cancel);
             await using var output = File.Create(partial);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -175,6 +181,7 @@ public static class Updater
     /// </summary>
     public static async Task<string> StageAsync(string dmg, string installedBundle, Version expected, CancellationToken cancel)
     {
+        if (OperatingSystem.IsWindows()) return await Task.Run(() => WindowsUpdate.Stage(dmg, installedBundle, expected, cancel), cancel);
         var mount = Path.Combine(Path.GetTempPath(), $"TableEdit-mount-{Guid.NewGuid():N}");
         Directory.CreateDirectory(mount);
         await RunAsync("/usr/bin/hdiutil", cancel, "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg);
@@ -207,6 +214,7 @@ public static class Updater
     /// </summary>
     public static void LaunchSwapAndRelaunch(string staged, string installedBundle)
     {
+        if (OperatingSystem.IsWindows()) { WindowsUpdate.Launch(staged, installedBundle); return; }
         const string script = """
             pid="$1"; staged="$2"; app="$3"
             # Refuse anything but two absolute .app bundle paths, so a bad argument can never remove other files.
@@ -300,13 +308,17 @@ public static class Updater
     }
 
     /// <summary>
-    /// Whether to check quietly at launch: only the installed macOS app, at most once a day, and never when
+    /// Whether to check quietly at launch: the installed macOS app or self-contained Windows app, at most once a day, and never when
     /// TABLEEDIT_NO_UPDATE_CHECK is set (tests and development runs).
     /// </summary>
     public static bool ShouldAutoCheck()
     {
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TABLEEDIT_NO_UPDATE_CHECK"))) return false;
-        if (!OperatingSystem.IsMacOS() || !AppContext.BaseDirectory.Contains(".app/Contents/MacOS", StringComparison.Ordinal)) return false;
+        if (OperatingSystem.IsWindows())
+        {
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll"))) return false;
+        }
+        else if (!OperatingSystem.IsMacOS() || !AppContext.BaseDirectory.Contains(".app/Contents/MacOS", StringComparison.Ordinal)) return false;
         var s = Load();
         if (!s.AutoCheck || DateTime.UtcNow - s.LastCheck < TimeSpan.FromHours(20)) return false;
         s.LastCheck = DateTime.UtcNow;
