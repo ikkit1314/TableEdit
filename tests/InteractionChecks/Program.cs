@@ -54,6 +54,7 @@ internal static class Program
                         await CheckSelectedTransforms();
                     }
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
+                    else if (args.Contains("--summary-only")) await CheckSummary();
                     else if (args.Contains("--reload-only")) await CheckReload();
                     else await RunChecks();
                     Console.WriteLine($"PASS: {_passed} interaction checks.");
@@ -74,6 +75,27 @@ internal static class Program
                 }
             })).StartWithClassicDesktopLifetime(startupPaths);
         return _result;
+    }
+
+    private static async Task CheckSummary()
+    {
+        await LoadFixture();
+        True(_window.Icon != null, "window icon loads from embedded asset");
+        await ClickCell(0, 1);
+        await ClickCell(2, 1, shift: true);
+        string Summary() => _window.FindControl<TextBlock>("SelectionSummary")!.Text!;
+        Equal("Numbers: 3 · Sum: 80 · Average: 26.6666666666667", Summary(), "selected numeric range sum and average");
+        await ClickCell(2, 2, shift: true);
+        Equal("Numbers: 3 · Sum: 80 · Average: 26.6666666666667", Summary(), "text cells excluded from average");
+        await Key("Delete");
+        Equal("Numbers: 0 · Sum: 0 · Average: —", Summary(), "cleared cells have no numeric average");
+        await Key("z", control: true);
+        Equal("Numbers: 3 · Sum: 80 · Average: 26.6666666666667", Summary(), "undo recalculates summary");
+        await ClickCell(0, 1);
+        PasteText("-2.5");
+        Equal("Numbers: 1 · Sum: -2.5 · Average: -2.5", Summary(), "paste recalculates negative decimal");
+        await LoadFixture();
+        True(!_window.FindControl<TextBlock>("SelectionSummary")!.IsVisible, "reloading clears summary");
     }
 
     private static async Task CheckReload()

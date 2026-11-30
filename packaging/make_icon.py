@@ -1,4 +1,4 @@
-"""Draws the TableEdit app icon procedurally and writes TableEdit.icns (no third-party deps)."""
+"""Draws the TableEdit app icon procedurally and writes TableEdit.icns or a multi-resolution Windows ICO (no third-party deps)."""
 import struct
 import sys
 import zlib
@@ -48,6 +48,18 @@ def png(size: int) -> bytes:
 
 
 def main(out: Path) -> None:
+    if out.suffix.lower() == ".ico":
+        sizes = (16, 24, 32, 48, 64, 128, 256)
+        images = [png(size) for size in sizes]
+        offset = 6 + 16 * len(sizes)
+        directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+        for size, data in zip(sizes, images):
+            directory.extend(struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0,
+                                         1, 32, len(data), offset))
+            offset += len(data)
+        out.write_bytes(bytes(directory) + b"".join(images))
+        print(f"wrote {out}")
+        return
     entries = [(b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)]
     body = b""
     for tag, size in entries:

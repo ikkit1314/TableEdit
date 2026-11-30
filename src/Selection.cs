@@ -112,6 +112,7 @@ public partial class MainWindow
     {
         EndSelectionDrag();
         _cells.Clear();
+        UpdateSelectionSummary();
         _columnCursorRow = -1;
         _highlight.Refresh();
     }

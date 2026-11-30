@@ -715,6 +715,7 @@ public partial class MainWindow : Window
 
     private void MarkDirty()
     {
+        UpdateSelectionSummary();
         if (_dirty) return;
         _dirty = true;
         UpdateTitle();
@@ -737,8 +738,27 @@ public partial class MainWindow : Window
         UpdateCellStatus();
     }
 
+    private void UpdateSelectionSummary()
+    {
+        long count = 0;
+        double sum = 0;
+        if (_cells.HasSelection)
+            for (int r = _cells.Top; r <= _cells.Bottom && r < _visible.Count; r++)
+                for (int c = _cells.Left; c <= _cells.Right && c < _visible[r].Cells.Count; c++)
+                    if (Values.TryNumber(_visible[r].Cells[c], out var value))
+                    {
+                        sum += value;
+                        count++;
+                    }
+        SelectionSummary.IsVisible = _cells.HasSelection;
+        SelectionSummary.Text = count == 0
+            ? "Numbers: 0 · Sum: 0 · Average: —"
+            : $"Numbers: {count:N0} · Sum: {sum:G15} · Average: {sum / count:G15}";
+    }
+
     private void UpdateCellStatus()
     {
+        UpdateSelectionSummary();
         if (_cells.HasSelection)
         {
             StatusRight.Text = _cells.Count == 1
