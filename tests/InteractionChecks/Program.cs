@@ -54,6 +54,7 @@ internal static class Program
                         await CheckSelectedTransforms();
                     }
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
+                    else if (args.Contains("--reload-only")) await CheckReload();
                     else await RunChecks();
                     Console.WriteLine($"PASS: {_passed} interaction checks.");
                 }
@@ -73,6 +74,31 @@ internal static class Program
                 }
             })).StartWithClassicDesktopLifetime(startupPaths);
         return _result;
+    }
+
+    private static async Task CheckReload()
+    {
+        await LoadFixture();
+        var path = Path.Combine(_directory, "fixture.csv");
+        File.WriteAllText(path, Fixture.Replace("Delta", "Disk"));
+        var binding = _window.KeyBindings.Single(b => b.Gesture.Key == Avalonia.Input.Key.R && b.Gesture.KeyModifiers == KeyModifiers.Control);
+        binding.Command!.Execute(null);
+        await Task.Delay(500);
+        Equal("Disk", Rows()[0].Cells[0], "reload shortcut reads changed disk contents");
+        await ClickCell(0, 0);
+        PasteText("Unsaved");
+        var reload = (Task)typeof(MainWindow).GetMethod("ReopenAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(_window, new object?[] { null })!;
+        await Pause();
+        var dialog = _window.OwnedWindows.Single();
+        True(dialog.Title == "Reopen file", "dirty reload prompts before discarding");
+        dialog.Close("Cancel");
+        await reload;
+        True(Rows().Any(r => r.Cells[0] == "Unsaved"), "cancel preserves edits");
+        reload = (Task)typeof(MainWindow).GetMethod("ReopenAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(_window, new object?[] { null })!;
+        await Pause();
+        _window.OwnedWindows.Single().Close("Reopen");
+        await reload;
+        Equal("Disk", Rows()[0].Cells[0], "confirmed reload restores disk contents");
     }
 
     private static async Task RunChecks()

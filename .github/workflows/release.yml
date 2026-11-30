@@ -1,4 +1,4 @@
-name: Release macOS
+name: Release macOS and Windows
 
 on:
   push:
@@ -78,6 +78,18 @@ jobs:
         run: python3 packaging/package_macos.py --dmg
       - name: Smoke-test native macOS application startup
         run: python3 packaging/smoke_macos.py
+      - name: Publish self-contained Windows x64 app
+        run: |
+          dotnet publish src/TableEdit.csproj -c Release -r win-x64 --self-contained true -o dist/windows-x64
+          python3 - <<'PYWIN'
+          import os, shutil
+          from pathlib import Path
+          version = os.environ['RELEASE_TAG'].lstrip('vV')
+          root = Path('dist/windows-x64')
+          for name in ('TableEdit.exe', 'coreclr.dll', 'hostfxr.dll'):
+              assert (root / name).is_file(), name
+          shutil.make_archive(f'dist/TableEdit-{version}-windows-x64', 'zip', root)
+          PYWIN
       - name: Verify and name release assets
         run: |
           python3 - <<'PY'
@@ -89,6 +101,9 @@ jobs:
               target = Path(f'dist/TableEdit-{version}-macos-{arch}.dmg')
               assert target.is_file() and target.stat().st_size > 1_000_000
               checksums.append(f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n')
+          target = Path(f'dist/TableEdit-{version}-windows-x64.zip')
+          assert target.stat().st_size > 1_000_000
+          checksums.append(f'{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n')
           Path('dist/SHA256SUMS.txt').write_text(''.join(checksums))
           status = Path('dist/macos-signing-status.txt').read_text().strip()
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
@@ -113,7 +128,7 @@ jobs:
           fi
           printf '\n## Build signing status\n\n' >> "$release_notes"
           cat dist/macos-signing-status.txt >> "$release_notes"
-          assets=("dist/TableEdit-${version}-macos-arm64.dmg" "dist/TableEdit-${version}-macos-x64.dmg" dist/SHA256SUMS.txt)
+          assets=("dist/TableEdit-${version}-macos-arm64.dmg" "dist/TableEdit-${version}-macos-x64.dmg" "dist/TableEdit-${version}-windows-x64.zip" dist/SHA256SUMS.txt)
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             # Made on github.com: add the DMGs to it, and use the repository's notes when there are some.
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber

@@ -185,6 +185,7 @@ public partial class MainWindow : Window
                 Item("Save", () => _ = SaveAsync(false), Key.S),
                 Item("Save As…", () => _ = SaveAsync(true), Key.S, KeyModifiers.Shift),
                 Sub("Export Visible Rows", export),
+                Item("Reload from Disk", () => _ = ReopenAsync(_delimiter), Key.R),
                 Sub("Reopen with Delimiter", reopen),
                 Sep(),
                 Item("Check for Updates…", () => _ = UpdateWindow.CheckInteractiveAsync(this)),
@@ -541,13 +542,22 @@ public partial class MainWindow : Window
         UpdateTitle();
     }
 
+    private bool _reopening;
+
     /// <summary>Re-reads the current file with a specific delimiter (null = auto-detect).</summary>
+
     private async Task ReopenAsync(char? delimiter)
     {
-        if (_path == null) return;
-        if (_dirty && await Dialogs.Ask(this, "Reopen file", "Reopening discards your unsaved changes.", "Cancel", "Reopen") != "Reopen")
-            return;
-        await LoadFileAsync(_path, delimiter);
+        if (_path == null || _loadingPath != null || _reopening) return;
+        if (!Table.CommitEdit()) return;
+        _reopening = true;
+        try
+        {
+            if (_dirty && await Dialogs.Ask(this, "Reopen file", "Reopening discards your unsaved changes.", "Cancel", "Reopen") != "Reopen")
+                return;
+            await LoadFileAsync(_path, delimiter);
+        }
+        finally { _reopening = false; }
     }
 
     private static Row MakeRow(string[] values, int width)
