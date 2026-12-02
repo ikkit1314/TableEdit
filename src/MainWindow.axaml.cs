@@ -348,9 +348,23 @@ public partial class MainWindow : Window
             _ = SortByAsync(col, col != _sortColumn || !_sortAscending);
         };
 
-        Table.AddHandler(PointerPressedEvent, (_, e) =>
+        AddHandler(PointerPressedEvent, (_, e) =>
         {
-            if (e.ClickCount != 2 || !e.GetCurrentPoint(Table).Properties.IsLeftButtonPressed) return;
+            if (!e.GetCurrentPoint(Table).Properties.IsLeftButtonPressed) return;
+            var lastHeader = Table.GetVisualDescendants().OfType<DataGridColumnHeader>()
+                .FirstOrDefault(h => Table.Columns.Count > 0 && ReferenceEquals(h.Content, Table.Columns[^1].Header));
+            if (lastHeader != null && lastHeader.TranslatePoint(default, Table) is { } origin)
+            {
+                var point = e.GetPosition(Table);
+                if (point.X > origin.X + lastHeader.Bounds.Width && point.X < Table.Bounds.Width - 20
+                    && point.Y >= origin.Y && point.Y < origin.Y + lastHeader.Bounds.Height)
+                {
+                    e.Handled = true;
+                    if (e.ClickCount == 1) AppendColumn();
+                    return;
+                }
+            }
+            if (e.ClickCount != 2) return;
             if (e.Source is not Avalonia.Visual source) return;
             var header = source as Avalonia.Controls.DataGridColumnHeader
                 ?? source.GetVisualAncestors().OfType<Avalonia.Controls.DataGridColumnHeader>().FirstOrDefault();
@@ -1144,6 +1158,25 @@ public partial class MainWindow : Window
     }
 
     // ───────────────────────────── columns ─────────────────────────────
+
+    private void AppendColumn()
+    {
+        if (!Table.CommitEdit()) return;
+        int column = _headers.Count;
+        int row = CursorRow;
+        Structural("Add Column", () =>
+        {
+            _headers.Add(UniqueColumnName(column + 1));
+            foreach (var record in _rows) record.EnsureWidth(_headers.Count);
+            return true;
+        });
+        if (_visible.Count > 0)
+        {
+            SelectCell(Math.Min(row, _visible.Count - 1), column);
+            ScrollToCell();
+        }
+        else Table.CurrentColumn = Table.Columns[column];
+    }
 
     private async Task InsertColumnAsync()
     {

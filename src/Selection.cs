@@ -253,6 +253,14 @@ public partial class MainWindow
     private async void OnSelectionKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Source is not Control source || (source != Table && !source.GetVisualAncestors().Contains(Table))) return;
+        if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None &&
+            (_visible.Count == 0 || (_editRow != null ? _visible.IndexOf(_editRow) : CursorRow) == _visible.Count - 1))
+        {
+            e.Handled = true;
+            var committed = Table.CommitEdit();
+            if (committed) InsertRow();
+            return;
+        }
         if (_editRow != null) return;
         bool control = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(Cmd);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);

@@ -114,3 +114,7 @@ Windows 1.5.2 and earlier need one manual ZIP download to install 1.5.3. Future 
 ## Rename columns (1.5.4)
 
 Double-click a column heading to rename it. Enter confirms, Escape cancels, and Ctrl/Cmd+Z undoes the rename. Single-click a heading to sort.
+
+## Quick additions (1.5.5)
+
+Click the empty header space to the right of the last column to add a column. Press Enter on the last visible row to add a blank row and move to its first cell, committing an active edit first. Use F2 or double-click to edit a cell in the last row. Both additions support Undo.

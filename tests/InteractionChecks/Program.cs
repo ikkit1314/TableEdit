@@ -54,6 +54,7 @@ internal static class Program
                         await CheckSelectedTransforms();
                     }
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
+                    else if (args.Contains("--grow-only")) await CheckQuickGrow();
                     else if (args.Contains("--rename-only")) await CheckHeaderRename();
                     else if (args.Contains("--summary-only")) await CheckSummary();
                     else if (args.Contains("--reload-only")) await CheckReload();
@@ -76,6 +77,46 @@ internal static class Program
                 }
             })).StartWithClassicDesktopLifetime(startupPaths);
         return _result;
+    }
+
+    private static async Task CheckQuickGrow()
+    {
+        await LoadFixture();
+        var header = _grid.GetVisualDescendants().OfType<DataGridColumnHeader>()
+            .Single(h => ReferenceEquals(h.Content, _grid.Columns[^1].Header));
+        _input.Move(header.PointToScreen(new Point(header.Bounds.Width + 40, header.Bounds.Height / 2)));
+        _input.Button(true);
+        await Task.Delay(30);
+        _input.Button(false);
+        await Pause();
+        True(_grid.Columns.Count == 4, "empty header space adds a column");
+        True(Rows().All(r => r.Cells.Count == 4 && r.Cells[3] == ""), "new column has blank cells");
+        await Key("z", control: true);
+        True(_grid.Columns.Count == 3, "undo removes added column");
+        await ClickCell(0, 1);
+        await Key("Down", control: true);
+        await Key("Home");
+        await Key("Right");
+        await Key("Return");
+        True(Rows().Count == 7, "Enter on last row appends a row");
+        Equal("", SelectedText(), "new row is selected");
+        await Key("z", control: true);
+        True(Rows().Count == 6, "undo removes appended row");
+        await ClickCell(0, 1);
+        await Key("Down", control: true);
+        await Key("Home");
+        await Key("Right");
+        await Key("F2");
+        var editor = _grid.GetVisualDescendants().OfType<TextBox>().Single(t => t.IsFocused);
+        editor.Text = "123";
+        await Key("Return");
+        True(Rows().Count == 7 && Rows()[5].Cells[1] == "123", "Enter commits last-row edit then adds exactly one row");
+        await Key("z", control: true);
+        True(Rows().Count == 6 && Rows()[5].Cells[1] == "123", "undo insertion preserves committed edit");
+        await ClickCell(0, 1);
+        await Key("Return");
+        True(Rows().Count == 6, "Enter in earlier rows does not append");
+        await Key("Escape");
     }
 
     private static async Task CheckHeaderRename()
