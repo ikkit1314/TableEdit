@@ -48,7 +48,14 @@ public partial class MainWindow
         _duplicateColumn = column;
         _duplicateValues = values;
         ApplyFilter();
-        Table.CurrentColumn = Table.Columns[column];
+        // The selected row may be unique and disappear from the filtered results.
+        // Avalonia rejects CurrentColumn when there is no current row.
+        if (_visible.Count > 0)
+        {
+            if (Table.SelectedItem is not Row selected || !_visible.Contains(selected))
+                Table.SelectedItem = _visible[0];
+            Table.CurrentColumn = Table.Columns[column];
+        }
         StatusText.Text = $"{name}: {values.Count:N0} repeated value(s), {matchingRows:N0} rows " +
             $"({matchingRows - values.Count:N0} extra occurrences) · duplicates highlighted in yellow · exact match · empty cells ignored · Show All to return.";
     }

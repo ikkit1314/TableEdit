@@ -54,6 +54,7 @@ internal static class Program
                         await CheckSelectedTransforms();
                     }
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
+                    else if (args.Contains("--duplicates-only")) await CheckDuplicateCrash();
                     else if (args.Contains("--grow-only")) await CheckQuickGrow();
                     else if (args.Contains("--rename-only")) await CheckHeaderRename();
                     else if (args.Contains("--summary-only")) await CheckSummary();
@@ -77,6 +78,35 @@ internal static class Program
                 }
             })).StartWithClassicDesktopLifetime(startupPaths);
         return _result;
+    }
+
+    private static async Task CheckDuplicateCrash()
+    {
+        await LoadFixture();
+        await ClickCell(1, 2);
+        await Click(_window.FindControl<Button>("FindDuplicatesButton")!);
+        True(Rows().Count == 4, "duplicate toolbar filters selected column");
+        await Click(_window.FindControl<Button>("FindDuplicatesButton")!);
+        True(Rows().Count == 4, "repeated duplicate search stays stable");
+        await Click(_window.FindControl<Button>("ShowAllButton")!);
+        for (int scenario = 0; scenario < 3; scenario++)
+        {
+            var path = Path.Combine(_directory, "duplicates.csv");
+            File.WriteAllText(path, "Name,Group\n" + string.Join("\n", Enumerable.Range(0, 500)
+                .Select(i => $"Item{i},{(i < 4 ? (scenario == 1 ? "https://example.com/path/" + new string('a', 300) : "repeated@example.com") : "unique" + i)}")));
+            await _window.LoadFileAsync(path);
+            await Pause();
+            typeof(MainWindow).GetMethod("SelectCell", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_window, new object[] { scenario > 0 ? 499 : 0, 1, false });
+            if (scenario == 2)
+                typeof(MainWindow).GetMethod("SelectCell", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(_window, new object[] { 0, 1, true });
+            await Pause();
+            await Click(_window.FindControl<Button>("FindDuplicatesButton")!);
+            True(Rows().Count == 4, $"duplicate search with email/URL selection scenario {scenario}");
+            await Click(_window.FindControl<Button>("ShowAllButton")!);
+            True(Rows().Count == 500, "show all restores rows");
+        }
     }
 
     private static async Task CheckQuickGrow()
