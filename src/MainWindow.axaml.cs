@@ -1,3 +1,4 @@
+using Avalonia.VisualTree;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
@@ -347,6 +348,20 @@ public partial class MainWindow : Window
             _ = SortByAsync(col, col != _sortColumn || !_sortAscending);
         };
 
+        Table.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (e.ClickCount != 2 || !e.GetCurrentPoint(Table).Properties.IsLeftButtonPressed) return;
+            if (e.Source is not Avalonia.Visual source) return;
+            var header = source as Avalonia.Controls.DataGridColumnHeader
+                ?? source.GetVisualAncestors().OfType<Avalonia.Controls.DataGridColumnHeader>().FirstOrDefault();
+            if (header == null) return;
+            var position = e.GetPosition(header);
+            if (position.X < 5 || position.X > header.Bounds.Width - 5) return;
+            int column = Table.Columns.ToList().FindIndex(c => ReferenceEquals(c.Header, header.Content));
+            if (column < 0) return;
+            e.Handled = true;
+            _ = RenameColumnAsync(column);
+        }, RoutingStrategies.Tunnel);
         Table.CurrentCellChanged += (_, _) => UpdateCellStatus();
         Table.SelectionChanged += (_, _) => UpdateCellStatus();
     }
@@ -376,10 +391,12 @@ public partial class MainWindow : Window
     {
         var path = $"Cells[{i}]";
         var highlight = _highlight.ForColumn(i);
+        var header = new TextBlock { Text = HeaderLabel(i) };
+        ToolTip.SetTip(header, "Click to sort; double-click the name to rename.");
         return new DataGridTemplateColumn
         {
             // A TextBlock header can be relabelled in place (sort arrows) without rebuilding columns.
-            Header = new TextBlock { Text = HeaderLabel(i) },
+            Header = header,
             Width = new DataGridLength(EstimateWidth(i)),
             CanUserSort = true,
             SortMemberPath = path,
@@ -1146,10 +1163,11 @@ public partial class MainWindow : Window
         });
     }
 
-    private async Task RenameColumnAsync()
+    private async Task RenameColumnAsync(int? column = null)
     {
-        int col = CurrentCol;
+        int col = column ?? CurrentCol;
         if (col < 0) { StatusText.Text = "Select a cell in the column to rename."; return; }
+        if (!Table.CommitEdit()) return;
         var name = await Dialogs.Prompt(this, "Rename Column", "Column name:", _headers[col]);
         if (name == null || name == _headers[col]) return;
         Structural("Rename Column", () =>

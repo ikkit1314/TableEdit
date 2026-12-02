@@ -110,3 +110,7 @@ See [tests/README.md](tests/README.md) for native mouse/keyboard regression chec
 Windows now supports **File > Check for Updates > Download and Install > Install and Relaunch**, along with automatic update checks. Save all edited documents and close other TableEdit processes first. The portable app folder and its parent must be writable. Updates verify SHA-256 and the package version, preserve files beside the app, and retain a sibling `*.previous-*` folder for recovery.
 
 Windows 1.5.2 and earlier need one manual ZIP download to install 1.5.3. Future updates can then install through the app.
+
+## Rename columns (1.5.4)
+
+Double-click a column heading to rename it. Enter confirms, Escape cancels, and Ctrl/Cmd+Z undoes the rename. Single-click a heading to sort.

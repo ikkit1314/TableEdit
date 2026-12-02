@@ -54,6 +54,7 @@ internal static class Program
                         await CheckSelectedTransforms();
                     }
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
+                    else if (args.Contains("--rename-only")) await CheckHeaderRename();
                     else if (args.Contains("--summary-only")) await CheckSummary();
                     else if (args.Contains("--reload-only")) await CheckReload();
                     else await RunChecks();
@@ -75,6 +76,34 @@ internal static class Program
                 }
             })).StartWithClassicDesktopLifetime(startupPaths);
         return _result;
+    }
+
+    private static async Task CheckHeaderRename()
+    {
+        await LoadFixture();
+        await ClickCell(0, 0);
+        var label = (TextBlock)_grid.Columns[1].Header!;
+        await Click(label);
+        await Click(label);
+        var dialog = _window.OwnedWindows.Single();
+        True(dialog.Title == "Rename Column", "double click opens rename dialog");
+        var box = dialog.GetVisualDescendants().OfType<TextBox>().Single();
+        Equal("Value", box.Text!, "rename targets clicked header rather than selected cell");
+        box.Text = "Amount";
+        await Click(dialog.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "OK")));
+        True(((TextBlock)_grid.Columns[1].Header!).Text!.Contains("Amount"), "rename updates column heading");
+        await Key("z", control: true);
+        True(((TextBlock)_grid.Columns[1].Header!).Text!.Contains("Value"), "header rename supports undo");
+        await Task.Delay(600);
+        label = (TextBlock)_grid.Columns[2].Header!;
+        await Click(label);
+        await Click(label);
+        dialog = _window.OwnedWindows.Single();
+        await Click(dialog.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Cancel")));
+        True(((TextBlock)_grid.Columns[2].Header!).Text!.Contains("Group"), "cancel keeps original header");
+        await Task.Delay(600);
+        await ClickHeader(0);
+        Equal("Alpha", Rows()[0].Cells[0], "single click still sorts ascending");
     }
 
     private static async Task CheckSummary()
