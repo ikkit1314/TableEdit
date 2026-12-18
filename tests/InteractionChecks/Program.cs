@@ -59,6 +59,11 @@ internal static class Program
                     else if (args.Contains("--rename-only")) await CheckHeaderRename();
                     else if (args.Contains("--summary-only")) await CheckSummary();
                     else if (args.Contains("--reload-only")) await CheckReload();
+                    else if (args.Contains("--reorder-only"))
+                    {
+                        await CheckHeaderOnly();
+                        await CheckReorder();
+                    }
                     else await RunChecks();
                     Console.WriteLine($"PASS: {_passed} interaction checks.");
                 }
@@ -149,6 +154,85 @@ internal static class Program
         await Key("Escape");
     }
 
+    private static async Task CheckHeaderOnly()
+    {
+        var path = Path.Combine(_directory, "headers.csv");
+        File.WriteAllText(path, "Name,Value,Group\n");
+        await _window.LoadFileAsync(path);
+        await Pause();
+        True(Rows().Count == 0 && _grid.Columns.Count == 3, "header-only CSV opens with three headers and zero data rows");
+        await ClickHeader(0);
+        True(Rows().Count == 0, "clicking a header in an empty grid is safe");
+        var last = Header(2);
+        _input.Move(last.PointToScreen(new Point(last.Bounds.Width + 40, last.Bounds.Height / 2)));
+        _input.Button(true);
+        await Task.Delay(30);
+        _input.Button(false);
+        await Pause();
+        True(_grid.Columns.Count == 4 && Rows().Count == 0, "appending a column to a header-only grid keeps it empty");
+        await Drag(Header(2), Header(0));
+        Equal("Group,Name,Value,Column 4", HeaderNames(), "a header-only grid supports column reordering");
+        await Key("s", control: true);
+        await WaitUntil(() => File.ReadAllText(path).StartsWith("Group,", StringComparison.Ordinal));
+        Equal("Group,Name,Value,Column 4", File.ReadAllText(path).TrimEnd(), "saving a header-only grid writes no phantom record");
+        await Key("Return");
+        True(Rows().Count == 1 && Rows()[0].Cells.Count == 4, "Enter adds the first data row after a header-only load");
+    }
+
+    private static string HeaderNames() => string.Join(',', _grid.Columns.Select(c => ((TextBlock)c.Header!).Text));
+
+    private static async Task CheckReorder()
+    {
+        await LoadFixture();
+        await ClickCell(0, 2);
+        await ContextAction("Insert Column Right…", Header(0));
+        var dialog = _window.OwnedWindows.Single();
+        dialog.GetVisualDescendants().OfType<TextBox>().Single().Text = "Notes";
+        await Click(dialog.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "OK")));
+        Equal("Name,Notes,Value,Group", HeaderNames(), "insertion uses the right-clicked header as its anchor");
+        True(Rows().All(row => row.Cells.Count == 4 && row.Cells[1] == ""), "inserting a middle column shifts cells and fills the new column with blanks");
+        await Key("z", control: true);
+        Equal("Delta,40,red", string.Join(',', Rows()[0].Cells), "undo restores cells after inserting a middle column");
+        await Key("z", control: true, shift: true);
+        Equal("Name,Notes,Value,Group", HeaderNames(), "redo restores middle column insertion");
+        await Key("z", control: true);
+
+        var filterColumn = _window.FindControl<ComboBox>("FilterColumn")!;
+        filterColumn.SelectedIndex = 2;
+        await Pause();
+        await Drag(Header(2), Header(0));
+        Equal("Group,Name,Value", HeaderNames(), "dragging a column moves it ahead of intervening columns");
+        Equal("red,Delta,40", string.Join(',', Rows()[0].Cells), "column drag moves the cell values with the header");
+        True(filterColumn.SelectedIndex == 3, "column filter follows its field after a drag");
+        await Key("z", control: true);
+        Equal("Name,Value,Group", HeaderNames(), "undo restores the original column order");
+        True(filterColumn.SelectedIndex == 2, "undo moves the column filter back with its field");
+        await Key("z", control: true, shift: true);
+        Equal("Group,Name,Value", HeaderNames(), "redo reapplies a column drag");
+
+        DataGridRowHeader RowHeader(int row) => Cell(row, 0).GetVisualAncestors().OfType<DataGridRow>().First()
+            .GetVisualDescendants().OfType<DataGridRowHeader>().First();
+        async Task DragRow(int from, int to)
+        {
+            await WaitForGridHit(RowHeader(from));
+            await Drag(RowHeader(from), RowHeader(to));
+        }
+        string Order() => string.Join(',', Rows().Select(row => row.Cells[1]));
+        await DragRow(0, 3);
+        Equal("Alpha,Charlie,Bravo,Delta,Echo,Foxtrot", Order(), "dragging a row number down moves the whole row");
+        await Key("z", control: true);
+        Equal("Delta,Alpha,Charlie,Bravo,Echo,Foxtrot", Order(), "undo restores the original row order");
+        await Key("z", control: true, shift: true);
+        Equal("Alpha,Charlie,Bravo,Delta,Echo,Foxtrot", Order(), "redo reapplies a row drag");
+        await DragRow(4, 0);
+        Equal("Echo,Alpha,Charlie,Bravo,Delta,Foxtrot", Order(), "dragging a row number up inserts before its target");
+        await Key("s", control: true);
+        var path = Path.Combine(_directory, "fixture.csv");
+        await WaitUntil(() => File.ReadAllText(path).StartsWith("Group,", StringComparison.Ordinal));
+        Equal("blue,Echo,50", File.ReadLines(path).Skip(1).First(), "CSV save uses the reordered columns and rows");
+        filterColumn.SelectedIndex = 0;
+    }
+
     private static async Task CheckHeaderRename()
     {
         await LoadFixture();
@@ -225,6 +309,8 @@ internal static class Program
 
     private static async Task RunChecks()
     {
+        await CheckHeaderOnly();
+        await CheckReorder();
         await LoadFixture();
         await ClickCell(1, 1);
         Equal("10", SelectedText(), "single click selects one cell, not the row");
@@ -274,6 +360,7 @@ internal static class Program
         await WaitUntil(() => Rows()[0].Cells[0] == "Alpha");
         Equal(Lines("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"), Lines(Rows().Select(r => r.Cells[0]).ToArray()),
             "first header click sorts A to Z");
+        await Task.Delay(600);
         await ClickHeader(0);
         await WaitUntil(() => Rows()[0].Cells[0] == "Foxtrot");
         Equal(Lines("Foxtrot", "Echo", "Delta", "Charlie", "Bravo", "Alpha"), Lines(Rows().Select(r => r.Cells[0]).ToArray()),
@@ -795,7 +882,15 @@ internal static class Program
         File.WriteAllText(path, Fixture);
         await _window.LoadFileAsync(path);
         await Pause();
+        await WaitForGridHit(Cell(0, 0));
     }
+
+    private static Task WaitForGridHit(Control control) => WaitUntil(() =>
+    {
+        var point = control.PointToScreen(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2));
+        return _grid.InputHitTest(_grid.PointToClient(point)) is Visual hit &&
+               (hit == control || hit.GetVisualAncestors().Contains(control));
+    });
 
     private static List<Row> Rows() => _grid.ItemsSource!.Cast<Row>().ToList();
     private static string SelectedText() => (string)typeof(MainWindow)
@@ -814,12 +909,10 @@ internal static class Program
     }
 
     private static async Task ClickCell(int row, int column, bool shift = false) => await Click(Cell(row, column), shift);
-    private static async Task ClickHeader(int column)
-    {
-        var header = _grid.GetVisualDescendants().OfType<DataGridColumnHeader>()
-            .Single(h => h.IsVisible && ReferenceEquals(h.Content, _grid.Columns[column].Header));
-        await Click(header);
-    }
+    private static DataGridColumnHeader Header(int column) => _grid.GetVisualDescendants().OfType<DataGridColumnHeader>()
+        .Single(h => h.IsVisible && ReferenceEquals(h.Content, _grid.Columns[column].Header));
+
+    private static Task ClickHeader(int column) => Click(Header(column));
     private static async Task Click(Control control, bool shift = false)
     {
         _input.Move(control.PointToScreen(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2)));

@@ -43,7 +43,8 @@ public sealed class Row
 /// Copy of a table used for undo/redo of structural operations. Row identities are kept
 /// (values are restored into the same Row objects) so finer-grained undo entries stay valid.
 /// </summary>
-public sealed record TableSnapshot(string[] Headers, Row[] Rows, string[][] Values, bool HasHeader);
+public sealed record TableSnapshot(string[] Headers, Row[] Rows, string[][] Values, bool HasHeader,
+    int SortColumn, bool SortAscending);
 
 public sealed class LoadedFile
 {

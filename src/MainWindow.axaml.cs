@@ -214,7 +214,8 @@ public partial class MainWindow : Window
             Sub("Column",
                 Item("Auto-Fill Column…", () => _ = AutoFillAsync(), Key.F, KeyModifiers.Shift),
                 Sep(),
-                Item("Insert Column…", () => _ = InsertColumnAsync()),
+                Item("Insert Column Left…", () => _ = InsertColumnAsync(CurrentCol, left: true)),
+                Item("Insert Column Right…", () => _ = InsertColumnAsync(CurrentCol, left: false)),
                 Item("Rename Column…", () => _ = RenameColumnAsync(), Key.R, KeyModifiers.Shift),
                 Item("Delete Column", DeleteColumn),
                 Item("Move Column Left", () => MoveColumn(-1), Key.Left, KeyModifiers.Alt),
@@ -342,10 +343,31 @@ public partial class MainWindow : Window
         Table.Sorting += (_, e) =>
         {
             e.Handled = true;
+            if (_rows.Count == 0) return;
             int col = Table.Columns.IndexOf(e.Column);
             ClearCellSelection();
-            Table.CurrentColumn = e.Column;
+            if (_visible.Count > 0)
+            {
+                Table.SelectedItem ??= _visible[0];
+                Table.CurrentColumn = e.Column;
+            }
             _ = SortByAsync(col, col != _sortColumn || !_sortAscending);
+        };
+
+        Table.ColumnReordering += (_, e) =>
+        {
+            // The drag preview needs its own content. The live header TextBlock already has a parent.
+            e.DragIndicator = new DataGridColumnHeader { Content = ((TextBlock)e.Column.Header).Text };
+        };
+        Table.ColumnReordered += (_, e) =>
+        {
+            var column = e.Column;
+            // Let the grid finish its header drag before rebuilding the column templates.
+            Dispatcher.UIThread.Post(() =>
+            {
+                int index = Table.Columns.IndexOf(column);
+                if (index >= 0) MoveColumn(index, column.DisplayIndex);
+            });
         };
 
         AddHandler(PointerPressedEvent, (_, e) =>
@@ -380,7 +402,7 @@ public partial class MainWindow : Window
         Table.SelectionChanged += (_, _) => UpdateCellStatus();
     }
 
-    private void RebuildColumns()
+    private void RebuildColumns(int? filterColumn = null)
     {
         _searchColumnRevision++;
         ClearCellSelection();
@@ -391,7 +413,7 @@ public partial class MainWindow : Window
         }
 
         _suppressFilter = true;
-        int previous = FilterColumn.SelectedIndex;
+        int previous = filterColumn.HasValue ? filterColumn.Value + 1 : FilterColumn.SelectedIndex;
         FilterColumn.ItemsSource = new[] { "All columns" }.Concat(_headers.Select((h, i) => ColumnName(i))).ToList();
         FilterColumn.SelectedIndex = previous >= 0 && previous <= _headers.Count ? previous : 0;
         _suppressFilter = false;
@@ -406,7 +428,7 @@ public partial class MainWindow : Window
         var path = $"Cells[{i}]";
         var highlight = _highlight.ForColumn(i);
         var header = new TextBlock { Text = HeaderLabel(i) };
-        ToolTip.SetTip(header, "Click to sort; double-click the name to rename.");
+        ToolTip.SetTip(header, "Click to sort, double-click to rename, drag to move, or right-click to insert a column.");
         return new DataGridTemplateColumn
         {
             // A TextBlock header can be relabelled in place (sort arrows) without rebuilding columns.
@@ -861,33 +883,35 @@ public partial class MainWindow : Window
     }
 
     private TableSnapshot Snapshot() =>
-        new(_headers.ToArray(), _rows.ToArray(), _rows.Select(r => r.ToArray()).ToArray(), _hasHeader);
+        new(_headers.ToArray(), _rows.ToArray(), _rows.Select(r => r.ToArray()).ToArray(), _hasHeader,
+            _sortColumn, _sortAscending);
 
-    private void Restore(TableSnapshot s)
+    private void Restore(TableSnapshot s, Func<int, int>? mapFilter)
     {
         _headers = s.Headers.ToList();
         _rows = s.Rows.ToList();
         for (int i = 0; i < s.Rows.Length; i++) s.Rows[i].SetAll(s.Values[i]);
         _hasHeader = s.HasHeader;
         _headerToggle.IsChecked = _hasHeader;
-        if (_sortColumn >= _headers.Count) _sortColumn = -1;
+        (_sortColumn, _sortAscending) = (s.SortColumn, s.SortAscending);
         ResetDuplicateFilter();
-        RebuildColumns();
+        RebuildColumns(mapFilter?.Invoke(FilterColumn.SelectedIndex - 1));
         ApplyFilter();
     }
 
     /// <summary>Runs an operation that can touch any part of the table, with snapshot-based undo.</summary>
-    private void Structural(string name, Func<bool> operation)
+    private void Structural(string name, Func<bool> operation,
+        Func<int, int>? mapFilter = null, Func<int, int>? undoFilter = null)
     {
         Table.CommitEdit();
         var before = Snapshot();
         if (!operation()) return;
         var after = Snapshot();
         ResetDuplicateFilter();
-        RebuildColumns();
+        RebuildColumns(mapFilter?.Invoke(FilterColumn.SelectedIndex - 1));
         ApplyFilter();
         long cost = (long)(before.Values.Length + after.Values.Length) * Math.Max(1, _headers.Count);
-        Push(new UndoEntry(name, () => Restore(before), () => Restore(after), cost));
+        Push(new UndoEntry(name, () => Restore(before, undoFilter), () => Restore(after, mapFilter), cost));
     }
 
     // ───────────────────────────── filter & sort ─────────────────────────────
@@ -1017,16 +1041,9 @@ public partial class MainWindow : Window
             var (prevCol, prevAsc) = (_sortColumn, _sortAscending);
             var after = await Task.Run(() => reorder(before));
 
-            void Apply(List<Row> order, int sortCol, bool asc)
-            {
-                _rows = order.ToList();
-                (_sortColumn, _sortAscending) = (sortCol, asc);
-                RefreshHeaders();
-                ApplyFilter();
-            }
-
-            Apply(after, col, ascending);
-            Push(new UndoEntry(label, () => Apply(before, prevCol, prevAsc), () => Apply(after, col, ascending)));
+            ApplyRowOrder(after, col, ascending);
+            Push(new UndoEntry(label, () => ApplyRowOrder(before, prevCol, prevAsc),
+                () => ApplyRowOrder(after, col, ascending)));
         }
         catch (Exception ex)
         {
@@ -1037,6 +1054,34 @@ public partial class MainWindow : Window
         {
             Table.IsEnabled = true;
             _sorting = false;
+        }
+    }
+
+    private void ApplyRowOrder(List<Row> order, int sortColumn, bool ascending)
+    {
+        _rows = order.ToList();
+        (_sortColumn, _sortAscending) = (sortColumn, ascending);
+        RefreshHeaders();
+        ApplyFilter();
+    }
+
+    private void MoveRow(Row row, Row target)
+    {
+        int from = _rows.IndexOf(row);
+        int to = _rows.IndexOf(target);
+        if (from < 0 || to < 0 || from == to || _sorting) return;
+
+        var before = _rows.ToList();
+        var (sortColumn, ascending) = (_sortColumn, _sortAscending);
+        var after = before.ToList();
+        MoveItem(after, from, to);
+        ApplyRowOrder(after, -1, true);
+        Push(new UndoEntry("Move Row", () => ApplyRowOrder(before, sortColumn, ascending),
+            () => ApplyRowOrder(after, -1, true)));
+        if (_visibleIndices.TryGetValue(row, out int index))
+        {
+            SelectCell(index, 0);
+            SelectCell(index, _headers.Count - 1, true);
         }
     }
 
@@ -1159,41 +1204,35 @@ public partial class MainWindow : Window
 
     // ───────────────────────────── columns ─────────────────────────────
 
-    private void AppendColumn()
+    private void AppendColumn() =>
+        InsertColumn(_headers.Count, UniqueColumnName(_headers.Count + 1), "Add Column");
+
+    private async Task InsertColumnAsync(int column, bool left)
+    {
+        int at = column < 0 ? _headers.Count : column + (left ? 0 : 1);
+        long revision = _searchColumnRevision;
+        var name = await Dialogs.Prompt(this, "Insert Column", "Name of the new column:", UniqueColumnName(_headers.Count + 1));
+        if (name != null && revision == _searchColumnRevision) InsertColumn(at, name, "Insert Column");
+    }
+
+    private void InsertColumn(int column, string name, string action)
     {
         if (!Table.CommitEdit()) return;
-        int column = _headers.Count;
         int row = CursorRow;
-        Structural("Add Column", () =>
+        Structural(action, () =>
         {
-            _headers.Add(UniqueColumnName(column + 1));
-            foreach (var record in _rows) record.EnsureWidth(_headers.Count);
+            _headers.Insert(column, name);
+            foreach (var record in _rows) record.Cells.Insert(column, "");
+            if (_sortColumn >= column) _sortColumn++;
             return true;
-        });
+        }, current => current >= column ? current + 1 : current,
+           current => current == column ? -1 : current > column ? current - 1 : current);
         if (_visible.Count > 0)
         {
             SelectCell(Math.Min(row, _visible.Count - 1), column);
             ScrollToCell();
         }
-        else Table.CurrentColumn = Table.Columns[column];
-    }
-
-    private async Task InsertColumnAsync()
-    {
-        var name = await Dialogs.Prompt(this, "Insert Column", "Name of the new column:", $"Column {_headers.Count + 1}");
-        if (name == null) return;
-        int at = CurrentCol >= 0 ? CurrentCol + 1 : _headers.Count;
-        Structural("Insert Column", () =>
-        {
-            _headers.Insert(at, name);
-            foreach (var r in _rows)
-            {
-                r.EnsureWidth(at);
-                r.Cells.Insert(at, "");
-            }
-            if (_sortColumn >= at) _sortColumn++;
-            return true;
-        });
+        else Table.Focus();
     }
 
     private async Task RenameColumnAsync(int? column = null)
@@ -1226,22 +1265,34 @@ public partial class MainWindow : Window
         });
     }
 
-    private void MoveColumn(int delta)
+    private void MoveColumn(int delta) => MoveColumn(CurrentCol, CurrentCol + delta);
+
+    private void MoveColumn(int from, int to)
     {
-        int col = CurrentCol;
-        int target = col + delta;
-        if (col < 0 || target < 0 || target >= _headers.Count) return;
+        if (from < 0 || to < 0 || to >= _headers.Count || from == to) return;
+        int row = CursorRow;
         Structural("Move Column", () =>
         {
-            (_headers[col], _headers[target]) = (_headers[target], _headers[col]);
-            foreach (var r in _rows)
-                (r.Cells[col], r.Cells[target]) = (r.Cells[target], r.Cells[col]);
-            if (_sortColumn == col) _sortColumn = target;
-            else if (_sortColumn == target) _sortColumn = col;
+            MoveItem(_headers, from, to);
+            foreach (var r in _rows) MoveItem(r.Cells, from, to);
+            _sortColumn = IndexAfterMove(_sortColumn, from, to);
             return true;
-        });
-        Table.CurrentColumn = Table.Columns[target];
+        }, current => IndexAfterMove(current, from, to), current => IndexAfterMove(current, to, from));
+        if (_visible.Count > 0) SelectCell(row, to);
+        else Table.Focus();
     }
+
+    private static void MoveItem<T>(IList<T> items, int from, int to)
+    {
+        var item = items[from];
+        items.RemoveAt(from);
+        items.Insert(to, item);
+    }
+
+    private static int IndexAfterMove(int index, int from, int to) =>
+        index == from ? to :
+        from < index && index <= to ? index - 1 :
+        to <= index && index < from ? index + 1 : index;
 
     private void ToggleHeader()
     {

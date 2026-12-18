@@ -17,6 +17,10 @@ public partial class MainWindow
     private List<(Row Row, int Col, string Old)>? _typingTargets;
     private IPointer? _dragPointer;
     private bool _dragRows;
+    private Row? _rowToMove;
+    private double _rowDragStart;
+    private bool _movingRow;
+    private static readonly Cursor RowMoveCursor = new(StandardCursorType.SizeNorthSouth);
     private int _columnCursorRow = -1;
     private Point _dragPosition;
     private readonly DispatcherTimer _dragTimer = new() { Interval = TimeSpan.FromMilliseconds(70) };
@@ -59,8 +63,13 @@ public partial class MainWindow
         Table.AddHandler(PointerMovedEvent, OnSelectionPointerMoved, RoutingStrategies.Tunnel);
         Table.AddHandler(PointerReleasedEvent, (_, e) =>
         {
-            if (_dragPointer == null) return;
+            if (_dragPointer != e.Pointer || e.InitialPressMouseButton != MouseButton.Left) return;
+            var source = _movingRow ? _rowToMove : null;
+            var hit = source != null ? Table.InputHitTest(e.GetPosition(Table)) as Visual : null;
+            var target = (hit?.FindAncestorOfType<DataGridRowHeader>(includeSelf: true)?.DataContext ??
+                          hit?.FindAncestorOfType<DataGridRow>(includeSelf: true)?.DataContext) as Row;
             EndSelectionDrag();
+            if (source != null && target != null) MoveRow(source, target);
             e.Handled = true;
         }, RoutingStrategies.Tunnel);
         Table.PointerCaptureLost += (_, _) => EndSelectionDrag();
@@ -80,6 +89,14 @@ public partial class MainWindow
             item.Click += (_, _) => run();
             return item;
         }
+        int? contextColumn = null;
+        Table.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (!e.GetCurrentPoint(Table).Properties.IsRightButtonPressed) return;
+            var header = (e.Source as Visual)?.FindAncestorOfType<DataGridColumnHeader>(includeSelf: true);
+            contextColumn = header == null ? null : Table.Columns.ToList()
+                .FindIndex(column => ReferenceEquals(column.Header, header.Content));
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         Table.ContextMenu = new ContextMenu
         {
             ItemsSource = new Control[]
@@ -93,6 +110,8 @@ public partial class MainWindow
                 new Separator(),
                 Action("Insert Row Above", InsertRowAbove),
                 Action("Insert Row Below", InsertRow),
+                Action("Insert Column Left…", () => _ = InsertColumnAsync(contextColumn ?? CurrentCol, left: true)),
+                Action("Insert Column Right…", () => _ = InsertColumnAsync(contextColumn ?? CurrentCol, left: false)),
                 Action("Select Row", SelectCurrentRow),
                 Action("Select Column", () => SelectColumn(CurrentCol)),
                 Action("Delete Rows", DeleteRows),
@@ -100,6 +119,7 @@ public partial class MainWindow
                 Action("Find Duplicates in Column", FindColumnDuplicates),
             }
         };
+        Table.ContextMenu.Closed += (_, _) => contextColumn = null;
     }
 
     private void ReindexVisibleRows()
@@ -178,13 +198,16 @@ public partial class MainWindow
         int anchor = e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _cells.HasSelection ? _cells.AnchorRow : index;
         SelectCell(anchor, 0);
         SelectCell(index, _headers.Count - 1, true);
-        if (properties.IsLeftButtonPressed) BeginSelectionDrag(e, true);
+        if (properties.IsLeftButtonPressed)
+            BeginSelectionDrag(e, true, e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? null : row);
     }
 
-    private void BeginSelectionDrag(PointerPressedEventArgs e, bool rows)
+    private void BeginSelectionDrag(PointerPressedEventArgs e, bool rows, Row? rowToMove = null)
     {
         _dragRows = rows;
         _dragPosition = e.GetPosition(Table);
+        _rowToMove = rowToMove;
+        _rowDragStart = _dragPosition.Y;
         _dragPointer = e.Pointer;
         e.Pointer.Capture(Table);
         _dragTimer.Start();
@@ -195,15 +218,23 @@ public partial class MainWindow
         _dragTimer.Stop();
         var pointer = _dragPointer;
         _dragPointer = null;
+        _rowToMove = null;
+        if (_movingRow) Table.ClearValue(CursorProperty);
+        _movingRow = false;
         if (pointer?.Captured == Table) pointer.Capture(null);
     }
 
     private void OnSelectionPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (_dragPointer == null) return;
+        if (_dragPointer != e.Pointer) return;
         if (!e.GetCurrentPoint(Table).Properties.IsLeftButtonPressed) { EndSelectionDrag(); return; }
         _dragPosition = e.GetPosition(Table);
-        ExtendDragAt(_dragPosition);
+        if (_rowToMove == null) ExtendDragAt(_dragPosition);
+        else if (!_movingRow && Math.Abs(_dragPosition.Y - _rowDragStart) >= 5)
+        {
+            _movingRow = true;
+            Table.Cursor = RowMoveCursor;
+        }
         e.Handled = true;
     }
 
@@ -219,7 +250,7 @@ public partial class MainWindow
 
     private void AutoScrollSelection()
     {
-        if (_dragPointer == null || !_cells.HasSelection) return;
+        if (_dragPointer == null || !_cells.HasSelection || (_rowToMove != null && !_movingRow)) return;
         var presenter = Table.GetVisualDescendants().OfType<DataGridRowsPresenter>().FirstOrDefault();
         if (presenter?.TranslatePoint(default, Table) is not Point origin) return;
         var bounds = new Rect(origin, presenter.Bounds.Size);
@@ -241,6 +272,11 @@ public partial class MainWindow
         row = Math.Clamp(row, 0, _visible.Count - 1);
         col = Math.Clamp(col, 0, _headers.Count - 1);
         if (row == _cells.Row && col == _cells.Column) return;
+        if (_movingRow)
+        {
+            Table.ScrollIntoView(_visible[row], null);
+            return;
+        }
         SelectCell(row, col, true);
         ScrollToCell();
     }
