@@ -56,6 +56,8 @@ internal static class Program
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
                     else if (args.Contains("--duplicates-only")) await CheckDuplicateCrash();
                     else if (args.Contains("--grow-only")) await CheckQuickGrow();
+                    else if (args.Contains("--paste-only")) await CheckPasteViewport();
+                    else if (args.Contains("--rows-only")) await CheckRowMoves();
                     else if (args.Contains("--rename-only")) await CheckHeaderRename();
                     else if (args.Contains("--summary-only")) await CheckSummary();
                     else if (args.Contains("--reload-only")) await CheckReload();
@@ -74,6 +76,8 @@ internal static class Program
                 }
                 finally
                 {
+                    _input?.Button(false);
+                    _input?.Modifier("Shift_L", false);
                     _input?.Dispose();
                     if (!string.IsNullOrEmpty(_directory)) Directory.Delete(_directory, recursive: true);
                     // This process owns the test document; skip the unsaved-change prompt.
@@ -210,8 +214,6 @@ internal static class Program
         await Key("z", control: true, shift: true);
         Equal("Group,Name,Value", HeaderNames(), "redo reapplies a column drag");
 
-        DataGridRowHeader RowHeader(int row) => Cell(row, 0).GetVisualAncestors().OfType<DataGridRow>().First()
-            .GetVisualDescendants().OfType<DataGridRowHeader>().First();
         async Task DragRow(int from, int to)
         {
             await WaitForGridHit(RowHeader(from));
@@ -231,6 +233,138 @@ internal static class Program
         await WaitUntil(() => File.ReadAllText(path).StartsWith("Group,", StringComparison.Ordinal));
         Equal("blue,Echo,50", File.ReadLines(path).Skip(1).First(), "CSV save uses the reordered columns and rows");
         filterColumn.SelectedIndex = 0;
+    }
+
+    private static DataGridRowHeader RowHeader(int row) => Cell(row, 0).GetVisualAncestors().OfType<DataGridRow>().First()
+        .GetVisualDescendants().OfType<DataGridRowHeader>().First();
+
+    private static async Task CheckRowMoves()
+    {
+        await LoadFixture();
+        string Order() => string.Join(',', Rows().Select(row => row.Cells[0]));
+        const string initial = "Delta,Alpha,Charlie,Bravo,Echo,Foxtrot";
+        var block = Lines("Alpha\t10\tblue", "Charlie\t30\tred", "Bravo\t20\tgreen");
+        var overlay = _window.FindControl<Canvas>("RowMoveOverlay")!;
+        var line = _window.FindControl<Border>("RowMoveLine")!;
+        var label = _window.FindControl<TextBlock>("RowMoveLabel")!;
+        static PixelPoint At(int index, double fraction)
+        {
+            var header = RowHeader(index);
+            return header.PointToScreen(new Point(header.Bounds.Width / 2, header.Bounds.Height * fraction));
+        }
+        async Task StartDrag(int from, int to, double fraction)
+        {
+            await WaitForGridHit(RowHeader(from));
+            _input.Move(At(from, .5));
+            await Task.Delay(40);
+            _input.Button(true);
+            await Task.Delay(50);
+            _input.Move(At(to, fraction));
+            await Pause();
+        }
+        async Task Release()
+        {
+            _input.Button(false);
+            await Pause();
+        }
+
+        await Click(RowHeader(1));
+        Equal("Alpha\t10\tblue", SelectedText(), "clicking the first row number sets the anchor");
+        await Click(RowHeader(3), shift: true);
+        Equal(block, SelectedText(), "Shift-click selects the whole block before dragging");
+        await StartDrag(2, 5, .25);
+        Equal(initial, Order(), "drag preview does not change data");
+        Equal(block, SelectedText(), "grabbing the middle of a Shift selection keeps all rows");
+        True(overlay.IsVisible && !overlay.IsHitTestVisible && line.Bounds.Width > _grid.Bounds.Width * .9,
+            "an insertion line spans the table during a move");
+        var boundary = RowHeader(5).TranslatePoint(default, overlay)!.Value.Y;
+        True(Math.Abs(line.Bounds.Center.Y - boundary) <= 2, "upper half targets the gap above the hovered row");
+        Equal("Rows 2–4  →  Rows 3–5", label.Text!, "preview shows final positions after removal of the source");
+        _input.Move(At(5, .75));
+        await Pause();
+        True(Math.Abs(line.Bounds.Center.Y - boundary - RowHeader(5).Bounds.Height) <= 2,
+            "lower half targets the gap below the hovered row");
+        Equal("Rows 2–4  →  Rows 4–6", label.Text!, "preview follows the pointer to the last gap");
+        await Release();
+        True(!overlay.IsVisible && Order() == "Delta,Echo,Foxtrot,Alpha,Charlie,Bravo",
+            "drop inserts the entire block in order at the previewed position");
+        Equal(block, SelectedText(), "all moved rows stay selected");
+        await Key("z", control: true);
+        True(Order() == initial && SelectedText() == block, "one Undo restores all moved rows and selection");
+        await Key("z", control: true, shift: true);
+        True(Order() == "Delta,Echo,Foxtrot,Alpha,Charlie,Bravo" && SelectedText() == block,
+            "one Redo moves and selects the same rows");
+        await StartDrag(5, 0, .25);
+        await WaitUntil(() => overlay.IsVisible);
+        await Key("Escape");
+        await Release();
+        True(!overlay.IsVisible && Order() == "Delta,Echo,Foxtrot,Alpha,Charlie,Bravo" && SelectedText() == block,
+            "Escape cancels the move and keeps the selection");
+        await StartDrag(4, 3, .75);
+        True(!overlay.IsVisible, "no insertion marker inside the moving range");
+        await Release();
+        await Key("z", control: true);
+        Equal(initial, Order(), "dropping inside the range adds no Undo entry");
+
+        await Click(RowHeader(3));
+        await Key("Up", shift: true);
+        await Key("Up", shift: true);
+        Equal(block, SelectedText(), "repeated Shift+Up extends whole rows from a fixed anchor");
+        await Key("Down", alt: true);
+        True(Order() == "Delta,Echo,Alpha,Charlie,Bravo,Foxtrot" && SelectedText() == block,
+            "Alt+Down nudges the selected rows together");
+        await Key("Up", alt: true);
+        Equal(initial, Order(), "Alt+Up moves a block back one position");
+        _input.Modifier("Shift_L", true);
+        await StartDrag(1, 0, .25);
+        await Release();
+        _input.Modifier("Shift_L", false);
+        True(Order() == "Alpha,Charlie,Bravo,Delta,Echo,Foxtrot" && SelectedText() == block,
+            "Shift-dragging a selected header moves a reverse selection to the very top");
+        await Key("s", control: true);
+        await WaitUntil(() => File.ReadLines(Path.Combine(_directory, "fixture.csv")).Skip(1).First() == "Alpha,10,blue");
+        Equal(Order(), string.Join(',', File.ReadLines(Path.Combine(_directory, "fixture.csv")).Skip(1)
+            .Select(s => s.Split(',')[0])), "saved CSV preserves the complete moved order");
+
+        await LoadFixture();
+        _window.FindControl<TextBox>("FilterBox")!.Text = "red blue";
+        _window.FindControl<ComboBox>("FilterMode")!.SelectedIndex = 1;
+        await WaitUntil(() => Rows().Count == 4);
+        await Click(RowHeader(1));
+        await Click(RowHeader(2), shift: true);
+        await StartDrag(2, 3, .75);
+        await Release();
+        Equal("Delta,Echo,Alpha,Charlie", Order(), "drag reorders only the filtered results");
+        await Click(_window.FindControl<Button>("ShowAllButton")!);
+        Equal("Delta,Echo,Alpha,Bravo,Charlie,Foxtrot", Order(), "hidden rows keep their original file positions");
+        await Key("z", control: true);
+        Equal(initial, Order(), "Undo after clearing a filter restores all file positions");
+        _window.FindControl<ComboBox>("FilterMode")!.SelectedIndex = 0;
+
+        var path = Path.Combine(_directory, "long-rows.csv");
+        File.WriteAllText(path, "Name,Value,Group\n" + string.Join('\n', Enumerable.Range(1, 300)
+            .Select(i => $"Item{i},{i},g{i}")));
+        await _window.LoadFileAsync(path);
+        await Pause();
+        await WaitForGridHit(RowHeader(1));
+        await Click(RowHeader(1));
+        await Click(RowHeader(3), shift: true);
+        var original = Rows();
+        await StartDrag(2, 6, .25);
+        var presenter = _grid.GetVisualDescendants().OfType<DataGridRowsPresenter>().First();
+        _input.Move(presenter.PointToScreen(new Point(30, presenter.Bounds.Height - 5)));
+        await WaitUntil(() => CellInViewport(original[25], 0));
+        _input.Move(At(25, .75));
+        await WaitUntil(() => label.Text == "Rows 2–4  →  Rows 24–26");
+        await Release();
+        var moved = Rows();
+        True(moved.Skip(23).Take(3).SequenceEqual(original.Skip(1).Take(3)) && moved[26] == original[26],
+            "edge scrolling keeps the original block and commits at the previewed gap");
+        True(CellInViewport(original[1], 0) && CellInViewport(original[3], 0),
+            "the whole moved block is visible after scrolling and dropping");
+        await Key("z", control: true);
+        True(Rows().SequenceEqual(original) && CellInViewport(original[1], 0),
+            "Undo after a long drag restores the source order and brings it back into view");
     }
 
     private static async Task CheckHeaderRename()
@@ -311,6 +445,7 @@ internal static class Program
     {
         await CheckHeaderOnly();
         await CheckReorder();
+        await CheckRowMoves();
         await LoadFixture();
         await ClickCell(1, 1);
         Equal("10", SelectedText(), "single click selects one cell, not the row");
@@ -516,6 +651,7 @@ internal static class Program
         True(Rows().Count == 199 && Rows()[1].Cells[0] == "Item2", "Ctrl+Backspace deletes a row once despite the menu shortcut");
         await Key("z", control: true);
         True(Rows().Count == 200, "Undo restores the Ctrl+Backspace deletion");
+        await CheckPasteViewport();
         await CheckMultipleDocuments();
     }
 
@@ -590,7 +726,8 @@ internal static class Program
         await Pause();
         await ClickCell(0, 1);
         await Key("9");
-        await Key("Return");
+        // Enter on the last row also inserts a row; isolate the edit's Undo entry here.
+        await Key("Tab");
         True(Rows(first)[0].Cells[1] == "9" && Rows(second)[0].Cells[1] == "102",
             "native editing changes only the active CSV window");
         MainWindow.OpenInBestWindow(paths[0]);
@@ -609,7 +746,7 @@ internal static class Program
         await Pause();
         await ClickCell(0, 0);
         await Key("q");
-        await Key("Return");
+        await Key("Tab");
         var extraPath = CreateDocuments("extra", 1)[0];
         int withUnsaved = Documents().Length;
         MainWindow.OpenInBestWindow(extraPath);
@@ -777,6 +914,81 @@ internal static class Program
 
     private static void PasteText(string text) =>
         typeof(MainWindow).GetMethod("PasteCellsText", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(_window, new object[] { text });
+
+    private static async Task CheckPasteViewport()
+    {
+        var path = Path.Combine(_directory, "paste-viewport.csv");
+        const int rowCount = 300, columnCount = 16;
+        File.WriteAllText(path, string.Join(',', Enumerable.Range(0, columnCount).Select(c => $"Field{c}")) + "\n" +
+            string.Join('\n', Enumerable.Range(0, rowCount).Select(r =>
+                string.Join(',', Enumerable.Range(0, columnCount).Select(c => $"value-{r}-{c}")))));
+
+        foreach (var (column, block, addedRows, addedColumns, label) in new[]
+        {
+            (0, "p1\np2\n", 1, 0, "row growth"),
+            (columnCount - 1, "p1\tq1", 0, 1, "column growth"),
+            (columnCount - 1, "p1\tq1\np2\tq2\n", 1, 1, "row and column growth"),
+            (0, string.Join('\n', Enumerable.Range(1, 80).Select(i => $"p{i}")), 79, 0, "large block"),
+            (0, "p1", 0, 0, "overwrite")
+        })
+        {
+            await _window.LoadFileAsync(path);
+            await Pause();
+            await WaitForGridHit(Cell(0, 0));
+            await ClickCell(0, 0);
+            await Key("Down", control: true);
+            if (column > 0) await Key("End");
+            Equal($"value-299-{column}", SelectedText(), $"{label}: navigate to the bottom paste target");
+            await WaitUntil(() => _grid.Columns[column].GetCellContent(Rows()[rowCount - 1]) != null);
+            await WaitForGridHit(Cell(rowCount - 1, column));
+            var anchor = Rows()[rowCount - 1];
+            PasteText(block);
+            await Pause();
+            True(Rows().Count == rowCount + addedRows && _grid.Columns.Count == columnCount + addedColumns,
+                $"{label}: paste grows only the required rows and columns");
+            True(anchor.Cells[column] == "p1", $"{label}: paste starts at the selected bottom row");
+            True(CellInViewport(anchor, column),
+                $"{label}: pasted bottom cell stays visible instead of jumping to the top");
+            await Key("z", control: true);
+            True(Rows().Count == rowCount && _grid.Columns.Count == columnCount && anchor.Cells[column] == $"value-299-{column}",
+                $"{label}: one Undo restores table dimensions and overwritten values");
+            await Key("z", control: true, shift: true);
+            True(Rows().Count == rowCount + addedRows && _grid.Columns.Count == columnCount + addedColumns && anchor.Cells[column] == "p1",
+                $"{label}: Redo restores the paste");
+        }
+
+        // Exercise synchronous filtering and the background path (20,000+ document rows).
+        foreach (int count in new[] { 300, 20_000 })
+        {
+            File.WriteAllText(path, "Name,Value,Group\n" + string.Join('\n', Enumerable.Range(0, count)
+                .Select(i => $"Item{i},{i},{(i % 2 == 0 ? "keep" : "hide")}")));
+            await _window.LoadFileAsync(path);
+            _window.FindControl<TextBox>("FilterBox")!.Text = "keep";
+            await WaitUntil(() => Rows().Count == count / 2);
+            await WaitForGridHit(Cell(0, 2));
+            await ClickCell(0, 2);
+            await Key("Down", control: true);
+            var anchor = Rows()[^1];
+            const string block = "keep\tq1\nkeep\tq2";
+            PasteText(block);
+            await WaitUntil(() => Rows().Count == count / 2 + 1 && SelectedText() == Lines("keep\tq1", "keep\tq2"));
+            True(CellInViewport(anchor, 2), $"{count}-row filtered paste keeps its destination visible after refresh");
+            True(_grid.Columns.Count == 4 && anchor.Cells[3] == "q1" && Rows()[^1].Cells[3] == "q2",
+                $"{count}-row filtered paste selects the complete grown block");
+            await Key("z", control: true);
+            await WaitUntil(() => Rows().Count == count / 2 && _grid.Columns.Count == 3);
+            True(anchor.Cells.Count == 3 && anchor.Cells[2] == "keep", $"{count}-row filtered paste undoes in one step");
+        }
+    }
+
+    private static bool CellInViewport(Row row, int column)
+    {
+        var content = _grid.Columns[column].GetCellContent(row);
+        if (content == null || !content.IsEffectivelyVisible) return false;
+        var presenter = _grid.GetVisualDescendants().OfType<DataGridRowsPresenter>().First();
+        var point = content.TranslatePoint(new Point(content.Bounds.Width / 2, content.Bounds.Height / 2), presenter);
+        return point.HasValue && new Rect(presenter.Bounds.Size).Contains(point.Value);
+    }
 
     private static async Task CheckPasteGrowsTable()
     {

@@ -204,6 +204,8 @@ public partial class MainWindow : Window
                 Sep(),
                 Item("Insert Row Above", InsertRowAbove),
                 Item("Insert Row Below", InsertRow, Key.Enter),
+                Item("Move Selected Rows Up", () => NudgeRows(-1)),
+                Item("Move Selected Rows Down", () => NudgeRows(1)),
                 Item("Duplicate Selected Rows", DuplicateRows, Key.D),
                 Item("Delete Selected Rows", DeleteRows, Key.Back),
                 Item("Paste Rows from Clipboard", () => _ = PasteRowsAsync(), Key.V, KeyModifiers.Shift),
@@ -287,7 +289,7 @@ public partial class MainWindow : Window
     private void WireGrid()
     {
         WireSelection();
-        Table.LoadingRow += (_, e) => e.Row.Header = (e.Row.Index + 1).ToString("N0", CultureInfo.CurrentCulture);
+        Table.LoadingRow += (_, e) => UpdateRowHeader(e.Row);
 
         Table.BeginningEdit += (_, e) =>
         {
@@ -820,6 +822,11 @@ public partial class MainWindow : Window
         UpdateSelectionSummary();
         if (_cells.HasSelection)
         {
+            if (WholeRowsSelected)
+            {
+                StatusRight.Text = $"{RowRange(_cells.Top, SelectedRowCount)} · Drag a row number to move";
+                return;
+            }
             StatusRight.Text = _cells.Count == 1
                 ? $"Row {_cells.Row + 1:N0} · {ColumnName(_cells.Column)}"
                 : $"{_cells.Count:N0} cells · rows {_cells.Top + 1:N0}–{_cells.Bottom + 1:N0} · {ColumnName(_cells.Left)}–{ColumnName(_cells.Right)}";
@@ -901,7 +908,7 @@ public partial class MainWindow : Window
 
     /// <summary>Runs an operation that can touch any part of the table, with snapshot-based undo.</summary>
     private void Structural(string name, Func<bool> operation,
-        Func<int, int>? mapFilter = null, Func<int, int>? undoFilter = null)
+        Func<int, int>? mapFilter = null, Func<int, int>? undoFilter = null, Action? afterRefresh = null)
     {
         Table.CommitEdit();
         var before = Snapshot();
@@ -909,7 +916,7 @@ public partial class MainWindow : Window
         var after = Snapshot();
         ResetDuplicateFilter();
         RebuildColumns(mapFilter?.Invoke(FilterColumn.SelectedIndex - 1));
-        ApplyFilter();
+        ApplyFilter(afterRefresh);
         long cost = (long)(before.Values.Length + after.Values.Length) * Math.Max(1, _headers.Count);
         Push(new UndoEntry(name, () => Restore(before, undoFilter), () => Restore(after, mapFilter), cost));
     }
@@ -920,7 +927,9 @@ public partial class MainWindow : Window
     /// Rebuilds the visible rows from the search box. Small tables filter inline; large ones filter on
     /// background threads, and a newer keystroke cancels an older search still running.
     /// </summary>
-    private void ApplyFilter()
+    private void ApplyFilter() => ApplyFilter(null);
+
+    private void ApplyFilter(Action? afterRefresh)
     {
         var search = CurrentSearch();
         _highlight.Search = search.IsEmpty ? null : search;
@@ -930,6 +939,7 @@ public partial class MainWindow : Window
         if (search.IsEmpty || _rows.Count < 20_000)
         {
             ShowRows(search.IsEmpty ? _rows.ToList() : _rows.Where(search.Matches).ToList(), !search.IsEmpty);
+            afterRefresh?.Invoke();
             return;
         }
 
@@ -939,7 +949,10 @@ public partial class MainWindow : Window
         Task.Run(() => search.Filter(rows, cts.Token), cts.Token).ContinueWith(t =>
         {
             if (t.IsCompletedSuccessfully && generation == _filterGeneration)
+            {
                 ShowRows(t.Result, true);
+                afterRefresh?.Invoke();
+            }
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -1063,26 +1076,6 @@ public partial class MainWindow : Window
         (_sortColumn, _sortAscending) = (sortColumn, ascending);
         RefreshHeaders();
         ApplyFilter();
-    }
-
-    private void MoveRow(Row row, Row target)
-    {
-        int from = _rows.IndexOf(row);
-        int to = _rows.IndexOf(target);
-        if (from < 0 || to < 0 || from == to || _sorting) return;
-
-        var before = _rows.ToList();
-        var (sortColumn, ascending) = (_sortColumn, _sortAscending);
-        var after = before.ToList();
-        MoveItem(after, from, to);
-        ApplyRowOrder(after, -1, true);
-        Push(new UndoEntry("Move Row", () => ApplyRowOrder(before, sortColumn, ascending),
-            () => ApplyRowOrder(after, -1, true)));
-        if (_visibleIndices.TryGetValue(row, out int index))
-        {
-            SelectCell(index, 0);
-            SelectCell(index, _headers.Count - 1, true);
-        }
     }
 
     private Task SortByAsync(int col, bool ascending)
