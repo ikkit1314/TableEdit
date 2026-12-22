@@ -17,7 +17,8 @@ public partial class MainWindow
     private List<(Row Row, int Col, string Old)>? _typingTargets;
     private IPointer? _dragPointer;
     private bool _dragRows;
-    private Row? _rowToMove;
+    private int? _pressedRow;
+    private bool _shiftPressed;
     private double _rowDragStart;
     private bool _movingRow;
     private static readonly Cursor RowMoveCursor = new(StandardCursorType.SizeNorthSouth);
@@ -64,15 +65,15 @@ public partial class MainWindow
         Table.AddHandler(PointerReleasedEvent, (_, e) =>
         {
             if (_dragPointer != e.Pointer || e.InitialPressMouseButton != MouseButton.Left) return;
-            var source = _movingRow ? _rowToMove : null;
-            var hit = source != null ? Table.InputHitTest(e.GetPosition(Table)) as Visual : null;
-            var target = (hit?.FindAncestorOfType<DataGridRowHeader>(includeSelf: true)?.DataContext ??
-                          hit?.FindAncestorOfType<DataGridRow>(includeSelf: true)?.DataContext) as Row;
+            var click = _movingRow ? null : _pressedRow;
+            var drop = _movingRow ? GetRowDrop(e.GetPosition(Table)) : null;
             EndSelectionDrag();
-            if (source != null && target != null) MoveRow(source, target);
+            if (drop is { } target) MoveSelectedRows(target.Start);
+            else if (click is int index) SelectRowRange(_shiftPressed ? _cells.AnchorRow : index, index);
             e.Handled = true;
         }, RoutingStrategies.Tunnel);
         Table.PointerCaptureLost += (_, _) => EndSelectionDrag();
+        Deactivated += (_, _) => EndSelectionDrag();
         _dragTimer.Tick += (_, _) => AutoScrollSelection();
         Closed += (_, _) => EndSelectionDrag();
         AddHandler(KeyDownEvent, OnSelectionKeyDown, RoutingStrategies.Tunnel);
@@ -110,6 +111,8 @@ public partial class MainWindow
                 new Separator(),
                 Action("Insert Row Above", InsertRowAbove),
                 Action("Insert Row Below", InsertRow),
+                Action("Move Rows Up", () => NudgeRows(-1)),
+                Action("Move Rows Down", () => NudgeRows(1)),
                 Action("Insert Column Left…", () => _ = InsertColumnAsync(contextColumn ?? CurrentCol, left: true)),
                 Action("Insert Column Right…", () => _ = InsertColumnAsync(contextColumn ?? CurrentCol, left: false)),
                 Action("Select Row", SelectCurrentRow),
@@ -132,6 +135,7 @@ public partial class MainWindow
     {
         EndSelectionDrag();
         _cells.Clear();
+        RefreshRowHeaders();
         UpdateSelectionSummary();
         _columnCursorRow = -1;
         _highlight.Refresh();
@@ -144,6 +148,7 @@ public partial class MainWindow
         column = Math.Clamp(column, 0, _headers.Count - 1);
         _columnCursorRow = -1;
         _cells.Select(row, column, extend);
+        RefreshRowHeaders();
         Table.SelectedItem = _visible[row];
         Table.CurrentColumn = Table.Columns[column];
         _highlight.Refresh();
@@ -159,8 +164,13 @@ public partial class MainWindow
         if (!Table.CommitEdit() || _visible.Count == 0 || _headers.Count == 0) return;
         int top = _columnCursorRow >= 0 ? _columnCursorRow : _cells.HasSelection ? _cells.Top : CursorRow;
         int bottom = _columnCursorRow >= 0 ? top : _cells.HasSelection ? _cells.Bottom : top;
-        SelectCell(top, 0);
-        SelectCell(bottom, _headers.Count - 1, true);
+        SelectRowRange(top, bottom);
+    }
+
+    private void SelectRowRange(int anchor, int end)
+    {
+        _cells.Select(anchor, 0);
+        SelectCell(end, _headers.Count - 1, true);
     }
 
     private void SelectColumn(int column, bool fromCurrent = false, bool upwards = false)
@@ -195,18 +205,22 @@ public partial class MainWindow
         e.Handled = true;
         if (!Table.CommitEdit()) return;
         if (properties.IsRightButtonPressed && _cells.HasSelection && index >= _cells.Top && index <= _cells.Bottom) return;
-        int anchor = e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _cells.HasSelection ? _cells.AnchorRow : index;
-        SelectCell(anchor, 0);
-        SelectCell(index, _headers.Count - 1, true);
+        _shiftPressed = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        // A press inside selected rows may be the start of a move. Only narrow the
+        // selection on release if the pointer never crossed the drag threshold.
+        bool inSelection = _cells.HasSelection && _columnCursorRow < 0 && (WholeRowsSelected || SelectedRowCount > 1)
+            && index >= _cells.Top && index <= _cells.Bottom;
+        if (!inSelection)
+            SelectRowRange(_shiftPressed && _cells.HasSelection ? _cells.AnchorRow : index, index);
         if (properties.IsLeftButtonPressed)
-            BeginSelectionDrag(e, true, e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? null : row);
+            BeginSelectionDrag(e, true, _shiftPressed && !inSelection ? null : index);
     }
 
-    private void BeginSelectionDrag(PointerPressedEventArgs e, bool rows, Row? rowToMove = null)
+    private void BeginSelectionDrag(PointerPressedEventArgs e, bool rows, int? pressedRow = null)
     {
         _dragRows = rows;
         _dragPosition = e.GetPosition(Table);
-        _rowToMove = rowToMove;
+        _pressedRow = pressedRow;
         _rowDragStart = _dragPosition.Y;
         _dragPointer = e.Pointer;
         e.Pointer.Capture(Table);
@@ -218,7 +232,8 @@ public partial class MainWindow
         _dragTimer.Stop();
         var pointer = _dragPointer;
         _dragPointer = null;
-        _rowToMove = null;
+        _pressedRow = null;
+        RowMoveOverlay.IsVisible = false;
         if (_movingRow) Table.ClearValue(CursorProperty);
         _movingRow = false;
         if (pointer?.Captured == Table) pointer.Capture(null);
@@ -229,12 +244,14 @@ public partial class MainWindow
         if (_dragPointer != e.Pointer) return;
         if (!e.GetCurrentPoint(Table).Properties.IsLeftButtonPressed) { EndSelectionDrag(); return; }
         _dragPosition = e.GetPosition(Table);
-        if (_rowToMove == null) ExtendDragAt(_dragPosition);
+        if (_pressedRow == null) ExtendDragAt(_dragPosition);
         else if (!_movingRow && Math.Abs(_dragPosition.Y - _rowDragStart) >= 5)
         {
+            if (!WholeRowsSelected) SelectRowRange(_cells.AnchorRow, _cells.Row);
             _movingRow = true;
             Table.Cursor = RowMoveCursor;
         }
+        if (_movingRow) ShowRowDrop();
         e.Handled = true;
     }
 
@@ -250,19 +267,23 @@ public partial class MainWindow
 
     private void AutoScrollSelection()
     {
-        if (_dragPointer == null || !_cells.HasSelection || (_rowToMove != null && !_movingRow)) return;
+        if (_dragPointer == null || !_cells.HasSelection || (_pressedRow != null && !_movingRow)) return;
         var presenter = Table.GetVisualDescendants().OfType<DataGridRowsPresenter>().FirstOrDefault();
         if (presenter?.TranslatePoint(default, Table) is not Point origin) return;
         var bounds = new Rect(origin, presenter.Bounds.Size);
         int row = _cells.Row, col = _cells.Column;
-        if (_dragPosition.Y < bounds.Top || _dragPosition.Y > bounds.Bottom)
+        double edge = _movingRow ? 10 : 0;
+        bool scrollUp = _dragPosition.Y < bounds.Top + edge;
+        bool scrollDown = _dragPosition.Y > bounds.Bottom - edge;
+        if (scrollUp || scrollDown)
         {
             var visibleRows = presenter.GetVisualDescendants().OfType<DataGridRow>()
                 .Where(r => r.IsVisible && r.DataContext is Row && r.TranslatePoint(default, Table) is Point p &&
                             p.Y + r.Bounds.Height > bounds.Top && p.Y < bounds.Bottom)
-                .Select(r => _visibleIndices.GetValueOrDefault((Row)r.DataContext!, row)).ToArray();
-            if (_dragPosition.Y < bounds.Top) row = Math.Min(row, visibleRows.DefaultIfEmpty(row).Min()) - 1;
-            else row = Math.Max(row, visibleRows.DefaultIfEmpty(row).Max()) + 1;
+                .Select(r => _visibleIndices.GetValueOrDefault((Row)r.DataContext!, row));
+            // While moving a block, the original selection stays behind when scrolling.
+            if (!_movingRow) visibleRows = visibleRows.Append(row);
+            row = scrollUp ? visibleRows.DefaultIfEmpty(row).Min() - 1 : visibleRows.DefaultIfEmpty(row).Max() + 1;
         }
         if (!_dragRows)
         {
@@ -271,12 +292,17 @@ public partial class MainWindow
         }
         row = Math.Clamp(row, 0, _visible.Count - 1);
         col = Math.Clamp(col, 0, _headers.Count - 1);
-        if (row == _cells.Row && col == _cells.Column) return;
         if (_movingRow)
         {
-            Table.ScrollIntoView(_visible[row], null);
+            if (scrollUp || scrollDown)
+            {
+                Table.ScrollIntoView(_visible[row], null);
+                Table.UpdateLayout();
+            }
+            ShowRowDrop();
             return;
         }
+        if (row == _cells.Row && col == _cells.Column) return;
         SelectCell(row, col, true);
         ScrollToCell();
     }
@@ -289,6 +315,12 @@ public partial class MainWindow
     private async void OnSelectionKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Source is not Control source || (source != Table && !source.GetVisualAncestors().Contains(Table))) return;
+        if (_pressedRow != null)
+        {
+            if (e.Key == Key.Escape) EndSelectionDrag();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None &&
             (_visible.Count == 0 || (_editRow != null ? _visible.IndexOf(_editRow) : CursorRow) == _visible.Count - 1))
         {
@@ -301,7 +333,12 @@ public partial class MainWindow
         bool control = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(Cmd);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         int row = CursorRow, col = Math.Max(0, CurrentCol);
-        if (control && (e.Key is Key.C or Key.X))
+        if (e.KeyModifiers == KeyModifiers.Alt && e.Key is Key.Up or Key.Down)
+        {
+            e.Handled = true;
+            NudgeRows(e.Key == Key.Up ? -1 : 1);
+        }
+        else if (control && (e.Key is Key.C or Key.X))
         {
             e.Handled = true;
             if (await CopyCellsAsync() && e.Key == Key.X) ClearSelectedCells();
@@ -492,13 +529,14 @@ public partial class MainWindow
             {
                 if (_isClosed || !ReferenceEquals(visible, _visible) || generation != _filterGeneration ||
                     !_visibleIndices.TryGetValue(targets[0], out int first)) return;
-                Table.UpdateLayout();
                 int last = first;
                 for (int r = targets.Count - 1; r > 0; r--)
                     if (_visibleIndices.TryGetValue(targets[r], out last)) break;
                 SelectCell(first, left);
                 SelectCell(Math.Max(first, last), left + width - 1, true);
-                // Show the beginning of a large block rather than scrolling to its end.
+                // Measure with the selection summary visible so it can't push the
+                // first pasted row below the bottom of the grid on the next layout.
+                Table.UpdateLayout();
                 Table.ScrollIntoView(targets[0], Table.Columns[left]);
             }, DispatcherPriority.Loaded);
         });

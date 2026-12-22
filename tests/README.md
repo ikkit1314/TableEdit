@@ -26,6 +26,8 @@ dotnet run --project tests/InteractionChecks/InteractionChecks.csproj -- --scope
 dotnet run --project tests/InteractionChecks/InteractionChecks.csproj -- --multiwindow-only
 # To run just paste/viewport checks (including background filtering):
 dotnet run --project tests/InteractionChecks/InteractionChecks.csproj -- --paste-only
+# To run the row selection, drag preview and movement checks:
+dotnet run --project tests/InteractionChecks/InteractionChecks.csproj -- --rows-only
 ```
 
 A successful run prints each passed check and exits zero. Failures return nonzero. These checks validate the native Linux input path; they do not replace checking macOS keyboard conventions on a Mac.
@@ -34,6 +36,6 @@ The runner reports a native clipboard check as **SKIP** if even a direct platfor
 
 The paste/viewport checks use 300-row tables wider than the window, covering row-only growth, column-only growth, both, a block taller than the viewport, and overwriting without growth. They assert that the original destination remains visible and that one Undo/Redo restores dimensions and values. Filtered cases use 300 and 20,000 document rows so selection/scroll restoration is checked after both synchronous and background filtering. These cases call the paste-text path directly; the full suite separately probes the native clipboard.
 
-The paste fix passed all **177 checks** in the Release interaction suite on Linux X11 (.NET 8.0.428). The new viewport assertion fails on unchanged 1.5.7. Native clipboard round-trip was skipped for the display limitation above; macOS validation remains pending.
+The Release interaction suite passed **204 checks** on Linux X11 (.NET 8.0.428, Noto Sans). The row movement checks verify the insertion line and destination numbers before release, moving a block in both directions, Escape, no-op drops, keyboard moves, undo/redo, CSV order, hidden rows, and scrolling across a long document. The paste viewport assertion fails on unchanged 1.5.7. Native clipboard round-trip was skipped for the display limitation above. macOS validation remains pending.
 
 For a bare X11 server, run a window manager so native keyboard focus and activation work. For example, start `dbus-run-session -- xfwm4 --compositor=off --sm-client-disable` on the same isolated `DISPLAY` before running the checks. A desktop session already supplies this.

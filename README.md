@@ -46,6 +46,9 @@ DMG 本身不能代替 Apple Developer 签名和公证。若该 Release 标注 *
 - 先单击起点，再按住 **Shift** 点击终点，选中两点之间的单元格；继续 Shift 点击会保留原起点。
 - **Shift+方向键** 扩展选区；**Ctrl+Shift+↑/↓** 扩展到当前列的首行 / 末行。macOS 同时支持 Cmd。
 - **Ctrl+Space** 或 **Select Column** 选中当前列的可见单元格；点击左侧行号或 **Select Rows** 选中整行，Shift 点击行号选择连续多行。
+- **整组移动行**：点击第一个行号，再按住 Shift 点击最后一个行号。拖动任一选中的绿色行号即可移动整组，保留原来顺序。也可以按 Shift+Space 选行，再用 Shift+↑/↓ 扩展选区。
+- 拖到目标行上半部插到它前面，下半部插到它后面。绿线显示插入位置，标签显示移动前后的行号。例如，把第 2–4 行拖到第 8 行下方，标签会显示 **Rows 2–4 → Rows 6–8**。靠近表格上、下边缘可以自动滚动。
+- 按 **Esc** 取消拖动，或用 **Alt/Option+↑/↓** 微调整组行的位置。移动后仍选中原记录；**Ctrl/Cmd+Z** 一次撤销。筛选时行号按可见结果计算，隐藏行保留在文件中的原位置。
 - 点击列标题切换 **A→Z / Z→A** 排序；选择整列请使用 Select Column 或 Ctrl+Space。
 - **Insert Row Above / Insert Row Below** 在当前行上方或下方插入空行，Row 菜单和单元格右键菜单都能用（**Enter** 为向下方插入）；可撤销。
 - **Delete / Backspace** 清空选中单元格；**Delete Rows**、右键菜单或 **Ctrl/Cmd+Delete/Backspace** 删除这些单元格所在的整行。以上操作都支持撤销。
