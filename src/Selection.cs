@@ -482,17 +482,26 @@ public partial class MainWindow
                 for (int c = 0; c < width; c++)
                     targets[r].Cells[left + c] = valueAt(r, c);
             return true;
-        });
-
-        // Select what was pasted so it can be checked or copied straight away.
-        if (_visibleIndices.TryGetValue(targets[0], out int first))
+        }, afterRefresh: () =>
         {
-            int last = first;
-            for (int r = targets.Count - 1; r > 0; r--)
-                if (_visibleIndices.TryGetValue(targets[r], out last)) break;
-            SelectCell(first, left);
-            SelectCell(Math.Max(first, last), left + width - 1, true);
-        }
+            // Wait for both filtering and the rebuilt grid's layout. Selecting or scrolling
+            // earlier is overwritten by the grid's pending reset to its first row/column.
+            var visible = _visible;
+            int generation = _filterGeneration;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isClosed || !ReferenceEquals(visible, _visible) || generation != _filterGeneration ||
+                    !_visibleIndices.TryGetValue(targets[0], out int first)) return;
+                Table.UpdateLayout();
+                int last = first;
+                for (int r = targets.Count - 1; r > 0; r--)
+                    if (_visibleIndices.TryGetValue(targets[r], out last)) break;
+                SelectCell(first, left);
+                SelectCell(Math.Max(first, last), left + width - 1, true);
+                // Show the beginning of a large block rather than scrolling to its end.
+                Table.ScrollIntoView(targets[0], Table.Columns[left]);
+            }, DispatcherPriority.Loaded);
+        });
         var grew = new List<string>();
         if (addedRows > 0) grew.Add(addedRows == 1 ? "1 row" : $"{addedRows:N0} rows");
         if (addedColumns > 0) grew.Add(addedColumns == 1 ? "1 column" : $"{addedColumns:N0} columns");

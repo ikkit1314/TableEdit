@@ -901,7 +901,7 @@ public partial class MainWindow : Window
 
     /// <summary>Runs an operation that can touch any part of the table, with snapshot-based undo.</summary>
     private void Structural(string name, Func<bool> operation,
-        Func<int, int>? mapFilter = null, Func<int, int>? undoFilter = null)
+        Func<int, int>? mapFilter = null, Func<int, int>? undoFilter = null, Action? afterRefresh = null)
     {
         Table.CommitEdit();
         var before = Snapshot();
@@ -909,7 +909,7 @@ public partial class MainWindow : Window
         var after = Snapshot();
         ResetDuplicateFilter();
         RebuildColumns(mapFilter?.Invoke(FilterColumn.SelectedIndex - 1));
-        ApplyFilter();
+        ApplyFilter(afterRefresh);
         long cost = (long)(before.Values.Length + after.Values.Length) * Math.Max(1, _headers.Count);
         Push(new UndoEntry(name, () => Restore(before, undoFilter), () => Restore(after, mapFilter), cost));
     }
@@ -920,7 +920,9 @@ public partial class MainWindow : Window
     /// Rebuilds the visible rows from the search box. Small tables filter inline; large ones filter on
     /// background threads, and a newer keystroke cancels an older search still running.
     /// </summary>
-    private void ApplyFilter()
+    private void ApplyFilter() => ApplyFilter(null);
+
+    private void ApplyFilter(Action? afterRefresh)
     {
         var search = CurrentSearch();
         _highlight.Search = search.IsEmpty ? null : search;
@@ -930,6 +932,7 @@ public partial class MainWindow : Window
         if (search.IsEmpty || _rows.Count < 20_000)
         {
             ShowRows(search.IsEmpty ? _rows.ToList() : _rows.Where(search.Matches).ToList(), !search.IsEmpty);
+            afterRefresh?.Invoke();
             return;
         }
 
@@ -939,7 +942,10 @@ public partial class MainWindow : Window
         Task.Run(() => search.Filter(rows, cts.Token), cts.Token).ContinueWith(t =>
         {
             if (t.IsCompletedSuccessfully && generation == _filterGeneration)
+            {
                 ShowRows(t.Result, true);
+                afterRefresh?.Invoke();
+            }
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 

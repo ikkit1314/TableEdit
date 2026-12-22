@@ -56,6 +56,7 @@ internal static class Program
                     else if (args.Contains("--multiwindow-only")) await CheckMultipleDocuments();
                     else if (args.Contains("--duplicates-only")) await CheckDuplicateCrash();
                     else if (args.Contains("--grow-only")) await CheckQuickGrow();
+                    else if (args.Contains("--paste-only")) await CheckPasteViewport();
                     else if (args.Contains("--rename-only")) await CheckHeaderRename();
                     else if (args.Contains("--summary-only")) await CheckSummary();
                     else if (args.Contains("--reload-only")) await CheckReload();
@@ -516,6 +517,7 @@ internal static class Program
         True(Rows().Count == 199 && Rows()[1].Cells[0] == "Item2", "Ctrl+Backspace deletes a row once despite the menu shortcut");
         await Key("z", control: true);
         True(Rows().Count == 200, "Undo restores the Ctrl+Backspace deletion");
+        await CheckPasteViewport();
         await CheckMultipleDocuments();
     }
 
@@ -590,7 +592,8 @@ internal static class Program
         await Pause();
         await ClickCell(0, 1);
         await Key("9");
-        await Key("Return");
+        // Enter on the last row also inserts a row; isolate the edit's Undo entry here.
+        await Key("Tab");
         True(Rows(first)[0].Cells[1] == "9" && Rows(second)[0].Cells[1] == "102",
             "native editing changes only the active CSV window");
         MainWindow.OpenInBestWindow(paths[0]);
@@ -609,7 +612,7 @@ internal static class Program
         await Pause();
         await ClickCell(0, 0);
         await Key("q");
-        await Key("Return");
+        await Key("Tab");
         var extraPath = CreateDocuments("extra", 1)[0];
         int withUnsaved = Documents().Length;
         MainWindow.OpenInBestWindow(extraPath);
@@ -777,6 +780,81 @@ internal static class Program
 
     private static void PasteText(string text) =>
         typeof(MainWindow).GetMethod("PasteCellsText", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(_window, new object[] { text });
+
+    private static async Task CheckPasteViewport()
+    {
+        var path = Path.Combine(_directory, "paste-viewport.csv");
+        const int rowCount = 300, columnCount = 16;
+        File.WriteAllText(path, string.Join(',', Enumerable.Range(0, columnCount).Select(c => $"Field{c}")) + "\n" +
+            string.Join('\n', Enumerable.Range(0, rowCount).Select(r =>
+                string.Join(',', Enumerable.Range(0, columnCount).Select(c => $"value-{r}-{c}")))));
+
+        foreach (var (column, block, addedRows, addedColumns, label) in new[]
+        {
+            (0, "p1\np2\n", 1, 0, "row growth"),
+            (columnCount - 1, "p1\tq1", 0, 1, "column growth"),
+            (columnCount - 1, "p1\tq1\np2\tq2\n", 1, 1, "row and column growth"),
+            (0, string.Join('\n', Enumerable.Range(1, 80).Select(i => $"p{i}")), 79, 0, "large block"),
+            (0, "p1", 0, 0, "overwrite")
+        })
+        {
+            await _window.LoadFileAsync(path);
+            await Pause();
+            await WaitForGridHit(Cell(0, 0));
+            await ClickCell(0, 0);
+            await Key("Down", control: true);
+            if (column > 0) await Key("End");
+            Equal($"value-299-{column}", SelectedText(), $"{label}: navigate to the bottom paste target");
+            await WaitUntil(() => _grid.Columns[column].GetCellContent(Rows()[rowCount - 1]) != null);
+            await WaitForGridHit(Cell(rowCount - 1, column));
+            var anchor = Rows()[rowCount - 1];
+            PasteText(block);
+            await Pause();
+            True(Rows().Count == rowCount + addedRows && _grid.Columns.Count == columnCount + addedColumns,
+                $"{label}: paste grows only the required rows and columns");
+            True(anchor.Cells[column] == "p1", $"{label}: paste starts at the selected bottom row");
+            True(CellInViewport(anchor, column),
+                $"{label}: pasted bottom cell stays visible instead of jumping to the top");
+            await Key("z", control: true);
+            True(Rows().Count == rowCount && _grid.Columns.Count == columnCount && anchor.Cells[column] == $"value-299-{column}",
+                $"{label}: one Undo restores table dimensions and overwritten values");
+            await Key("z", control: true, shift: true);
+            True(Rows().Count == rowCount + addedRows && _grid.Columns.Count == columnCount + addedColumns && anchor.Cells[column] == "p1",
+                $"{label}: Redo restores the paste");
+        }
+
+        // Exercise synchronous filtering and the background path (20,000+ document rows).
+        foreach (int count in new[] { 300, 20_000 })
+        {
+            File.WriteAllText(path, "Name,Value,Group\n" + string.Join('\n', Enumerable.Range(0, count)
+                .Select(i => $"Item{i},{i},{(i % 2 == 0 ? "keep" : "hide")}")));
+            await _window.LoadFileAsync(path);
+            _window.FindControl<TextBox>("FilterBox")!.Text = "keep";
+            await WaitUntil(() => Rows().Count == count / 2);
+            await WaitForGridHit(Cell(0, 2));
+            await ClickCell(0, 2);
+            await Key("Down", control: true);
+            var anchor = Rows()[^1];
+            const string block = "keep\tq1\nkeep\tq2";
+            PasteText(block);
+            await WaitUntil(() => Rows().Count == count / 2 + 1 && SelectedText() == Lines("keep\tq1", "keep\tq2"));
+            True(CellInViewport(anchor, 2), $"{count}-row filtered paste keeps its destination visible after refresh");
+            True(_grid.Columns.Count == 4 && anchor.Cells[3] == "q1" && Rows()[^1].Cells[3] == "q2",
+                $"{count}-row filtered paste selects the complete grown block");
+            await Key("z", control: true);
+            await WaitUntil(() => Rows().Count == count / 2 && _grid.Columns.Count == 3);
+            True(anchor.Cells.Count == 3 && anchor.Cells[2] == "keep", $"{count}-row filtered paste undoes in one step");
+        }
+    }
+
+    private static bool CellInViewport(Row row, int column)
+    {
+        var content = _grid.Columns[column].GetCellContent(row);
+        if (content == null || !content.IsEffectivelyVisible) return false;
+        var presenter = _grid.GetVisualDescendants().OfType<DataGridRowsPresenter>().First();
+        var point = content.TranslatePoint(new Point(content.Bounds.Width / 2, content.Bounds.Height / 2), presenter);
+        return point.HasValue && new Rect(presenter.Bounds.Size).Contains(point.Value);
+    }
 
     private static async Task CheckPasteGrowsTable()
     {
